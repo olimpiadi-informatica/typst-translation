@@ -9,6 +9,7 @@ use common::task::Task;
 use common::translation::Translation;
 use futures::StreamExt;
 use gloo_worker::Spawnable;
+use gloo_worker::reactor::ReactorBridge;
 use leptos::either::Either;
 use leptos::prelude::*;
 use leptos::task::spawn_local_scoped;
@@ -19,6 +20,7 @@ use crate::{TypstWorker, TypstWorkerInput, show_error};
 
 #[derive(Clone, Copy)]
 struct PrintContext {
+    worker: StoredValue<Option<ReactorBridge<TypstWorker>>, LocalStorage>,
     is_printing: RwSignal<bool>,
 }
 
@@ -34,6 +36,7 @@ pub fn PrintingPage() -> impl IntoView {
         }
     });
     let print_ctx = PrintContext {
+        worker: StoredValue::new_local(None),
         is_printing: RwSignal::new(false),
     };
     provide_context(all);
@@ -257,13 +260,20 @@ pub fn Contest(contest_id: i64) -> impl IntoView {
             print_ctx.is_printing.set(true);
             owner.with(move || {
                 spawn_local_scoped(async move {
+                    let mut typst_worker = print_ctx
+                        .worker
+                        .try_update_value(|w| w.take())
+                        .flatten()
+                        .unwrap_or_else(|| {
+                            TypstWorker::spawner()
+                                .with_loader(true)
+                                .as_module(false)
+                                .spawn("/typst_translation_worker_loader.js")
+                        });
+                    let mut worker_alive = true;
+
                     let compile_result = async {
                         let mut task_pdfs: Vec<Vec<u8>> = Vec::new();
-
-                        let mut typst_worker = TypstWorker::spawner()
-                            .with_loader(true)
-                            .as_module(false)
-                            .spawn("/typst_translation_worker_loader.js");
 
                         for task in tasks_to_print {
                             let url = format!("/api/tasks/{}/statement_versions/latest", task.id);
@@ -321,7 +331,10 @@ pub fn Contest(contest_id: i64) -> impl IntoView {
                                     "KR".into(),
                                 ],
                             });
-                            let response = typst_worker.next().await.unwrap();
+                            let Some(response) = typst_worker.next().await else {
+                                worker_alive = false;
+                                return Err("Typst worker exited unexpectedly".to_string());
+                            };
 
                             let document = response.document.ok_or_else(|| {
                                 "Failed to compile statement translation: no output".to_string()
@@ -332,6 +345,12 @@ pub fn Contest(contest_id: i64) -> impl IntoView {
                         Ok::<_, String>(task_pdfs)
                     }
                     .await;
+
+                    if worker_alive {
+                        print_ctx
+                            .worker
+                            .try_update_value(|w| *w = Some(typst_worker));
+                    }
 
                     let task_pdfs = match compile_result {
                         Ok(pdfs) => pdfs,
