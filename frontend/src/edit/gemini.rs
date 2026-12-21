@@ -2,7 +2,6 @@ use common::gemini::{GeminiModel, GeminiRequest};
 use leptos::portal::Portal;
 use leptos::prelude::*;
 use leptos::task::spawn_local_scoped;
-use wasm_bindgen::JsCast;
 
 use crate::api_wrapper::api_post;
 use crate::show_error;
@@ -17,7 +16,10 @@ pub fn Gemini(
     #[prop(into)] text: SignalSetter<String>,
 ) -> impl IntoView {
     let dialog_ref = NodeRef::<leptos::html::Dialog>::new();
-    let value = Signal::derive(move || PROMPT_TEMPLATE.replace("$LANGUAGE", &lang_code.get()));
+    let prompt = RwSignal::new(PROMPT_TEMPLATE.replace("$LANGUAGE", &lang_code.get_untracked()));
+    Effect::new(move |_| {
+        prompt.set(PROMPT_TEMPLATE.replace("$LANGUAGE", &lang_code.get()));
+    });
     let (model, set_model) = signal("flash".to_string());
     let (loading, set_loading) = signal(false);
     let do_gemini = StoredValue::new(move || {
@@ -28,19 +30,9 @@ pub fn Gemini(
                 "flash" => GeminiModel::Gemini31FlashLite,
                 _ => GeminiModel::Gemini31FlashLite,
             };
-            let textarea = web_sys::window()
-                .unwrap()
-                .document()
-                .unwrap()
-                .get_element_by_id("gemini-textarea")
-                .unwrap();
-            let prompt = textarea
-                .dyn_ref::<web_sys::HtmlTextAreaElement>()
-                .unwrap()
-                .value();
             let payload = GeminiRequest {
                 task_id: task_id.get_untracked(),
-                prompt,
+                prompt: prompt.get_untracked(),
                 model: model_val,
             };
             match api_post("/api/get_ai_translation", &payload).await {
@@ -85,7 +77,7 @@ pub fn Gemini(
                     <h3 class="font-bold text-lg">"Translate with Gemini"</h3>
                     <div class="py-4 flex flex-col gap-4">
                         <p class="text-sm">
-                            "Generate a translation with Gemini starting from the ISC version of the task statement."
+                            "Generate a translation with Gemini starting from the ISC version of the task statement. "
                             "You can edit the prompt before submitting."
                         </p>
                         <div class="alert alert-warning text-xs">
@@ -94,25 +86,31 @@ pub fn Gemini(
                                 "WARNING: The translation will replace the current text in the editor!"
                             </span>
                         </div>
-                        <textarea
-                            id="gemini-textarea"
-                            class="textarea h-48 w-full rounded-none border-none focus:outline-none bg-base-200"
-                            prop:value=value
-                        ></textarea>
+                        <fieldset class="fieldset w-full">
+                            <legend class="fieldset-legend">"Prompt"</legend>
+                            <textarea
+                                class="textarea textarea-bordered h-48 w-full bg-base-200"
+                                prop:value=prompt
+                                on:input=move |ev| prompt.set(event_target_value(&ev))
+                            ></textarea>
+                        </fieldset>
 
-                        <select
-                            class="select select-bordered w-full"
-                            on:change=move |ev| {
-                                set_model.set(event_target_value(&ev));
-                            }
-                        >
-                            <option value="flash" selected=move || model.get() == "flash">
-                                "Gemini 3.1 Flash Lite"
-                            </option>
-                            <option value="pro" selected=move || model.get() == "pro">
-                                "Gemini 3.1 Pro"
-                            </option>
-                        </select>
+                        <fieldset class="fieldset w-full">
+                            <legend class="fieldset-legend">"Model"</legend>
+                            <select
+                                class="select select-bordered w-full"
+                                on:change=move |ev| {
+                                    set_model.set(event_target_value(&ev));
+                                }
+                            >
+                                <option value="flash" selected=move || model.get() == "flash">
+                                    "Gemini 3.1 Flash Lite"
+                                </option>
+                                <option value="pro" selected=move || model.get() == "pro">
+                                    "Gemini 3.1 Pro"
+                                </option>
+                            </select>
+                        </fieldset>
                     </div>
                     <div class="modal-action">
                         <button
@@ -131,13 +129,13 @@ pub fn Gemini(
                                 }
                             }}
                         </button>
-                        <button class="btn" on:click=close_dialog>
+                        <button class="btn" disabled=loading on:click=close_dialog>
                             "Cancel"
                         </button>
                     </div>
                 </div>
                 <form method="dialog" class="modal-backdrop">
-                    <button>"close"</button>
+                    <button disabled=loading>"close"</button>
                 </form>
             </dialog>
         </Portal>
