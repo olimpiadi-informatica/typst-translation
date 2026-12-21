@@ -17,7 +17,7 @@ use leptos_use::use_event_listener;
 use crate::api_wrapper::{api_get, api_post, file_get};
 use crate::compilation_manager::CompilationManager;
 use crate::edit::layout::SplitEditorLayout;
-use crate::editor::KeyboardMode;
+use crate::editor::{KeyboardMode, KeyboardModeSelect};
 use crate::header::Header;
 use crate::util::Icon;
 use crate::{show_error, show_success};
@@ -292,7 +292,7 @@ pub fn AdminEditTaskPage() -> impl IntoView {
         )
     });
 
-    let (kb_mode, _, _) =
+    let (kb_mode, set_kb_mode, _) =
         use_local_storage::<KeyboardMode, JsonSerdeCodec>("typst-translation-kb-mode");
 
     view! {
@@ -311,7 +311,8 @@ pub fn AdminEditTaskPage() -> impl IntoView {
                     .into_any()
             />
             <div class="shrink-0 bg-base-200/70 border-b border-base-300 px-4 py-2 flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
-                <div class="flex items-center gap-2 whitespace-nowrap">
+                <div class="flex flex-wrap items-center gap-3 whitespace-nowrap">
+                    <KeyboardModeSelect kb_mode set_kb_mode />
                     {move || {
                         if !is_modified.get() {
                             view! {
