@@ -17,6 +17,11 @@ use crate::api_wrapper::{api_get, api_post, file_get};
 use crate::util::{EmptyRow, Icon, LoadError, LoadingState};
 use crate::{TypstWorker, TypstWorkerInput, show_error};
 
+#[derive(Clone, Copy)]
+struct PrintContext {
+    is_printing: RwSignal<bool>,
+}
+
 #[component]
 pub fn PrintingPage() -> impl IntoView {
     let all = LocalResource::<Option<All>>::new(|| async {
@@ -28,10 +33,20 @@ pub fn PrintingPage() -> impl IntoView {
             }
         }
     });
+    let print_ctx = PrintContext {
+        is_printing: RwSignal::new(false),
+    };
     provide_context(all);
+    provide_context(print_ctx);
 
     view! {
         <div class="container mx-auto max-w-6xl p-2 sm:p-4">
+            <Show when=move || print_ctx.is_printing.get()>
+                <div class="alert alert-info mb-4 py-2 text-sm">
+                    <span class="loading loading-spinner loading-sm"></span>
+                    <span>"Compiling PDF..."</span>
+                </div>
+            </Show>
             {move || match all.get() {
                 Some(Some(all)) => {
                     let contests_empty = all.contests.is_empty();
@@ -230,188 +245,199 @@ pub fn Contest(contest_id: i64) -> impl IntoView {
             .collect::<Vec<_>>()
     });
 
+    let print_ctx = expect_context::<PrintContext>();
     let owner = Owner::new();
     let print_document = StoredValue::new_local(
         move |tasks_to_print: Vec<Task>,
               lang_id: Option<i64>,
               contestant_id_to_mark: Option<i64>| {
+            if print_ctx.is_printing.get_untracked() {
+                return;
+            }
+            print_ctx.is_printing.set(true);
             owner.with(move || {
                 spawn_local_scoped(async move {
-                    let mut task_pdfs: Vec<Vec<u8>> = Vec::new();
+                    let compile_result = async {
+                        let mut task_pdfs: Vec<Vec<u8>> = Vec::new();
 
-                    let mut typst_worker = TypstWorker::spawner()
-                        .with_loader(true)
-                        .as_module(false)
-                        .spawn("/typst_translation_worker_loader.js");
+                        let mut typst_worker = TypstWorker::spawner()
+                            .with_loader(true)
+                            .as_module(false)
+                            .spawn("/typst_translation_worker_loader.js");
 
-                    for task in tasks_to_print {
-                        let url = format!("/api/tasks/{}/statement_versions/latest", task.id);
-                        let statement: StatementVersion = match api_get(&url).await {
-                            Ok(statements) => statements,
-                            Err(e) => {
-                                show_error!("Failed to fetch statement version: {}", e);
-                                return;
+                        for task in tasks_to_print {
+                            let url = format!("/api/tasks/{}/statement_versions/latest", task.id);
+                            let statement: StatementVersion = api_get(&url)
+                                .await
+                                .map_err(|e| format!("Failed to fetch statement version: {e}"))?;
+
+                            let futures = futures::stream::FuturesUnordered::new();
+                            for (key, value) in &statement.content_manifest {
+                                let key = key.clone();
+                                let value = value.clone();
+                                futures.push(async move {
+                                    let name = key.rsplit('/').next().unwrap_or(&key);
+                                    let content = file_get(&value, name).await?;
+                                    Ok((key.into(), content))
+                                });
                             }
-                        };
 
-                        let futures = futures::stream::FuturesUnordered::new();
-                        for (key, value) in &statement.content_manifest {
-                            let key = key.clone();
-                            let value = value.clone();
-                            futures.push(async move {
-                                let name = key.rsplit('/').next().unwrap_or(&key);
-                                let content = file_get(&value, name).await?;
-                                Ok((key.into(), content))
+                            let files: Vec<Result<(PathBuf, _), Error>> = futures.collect().await;
+                            let files: Result<HashMap<PathBuf, _>, Error> =
+                                files.into_iter().collect();
+                            let mut files = files
+                                .map_err(|e| format!("Failed to fetch statement files: {e}"))?;
+
+                            if let Some(lang_id) = lang_id {
+                                let translation = task
+                                    .translations
+                                    .into_iter()
+                                    .find(|t| t.language_id == lang_id);
+                                let Some(Translation {
+                                    content_hash: Some(hash),
+                                    ..
+                                }) = translation
+                                else {
+                                    return Err("Untranslated statement!".to_string());
+                                };
+
+                                let statement =
+                                    file_get(&hash, "statement.typ").await.map_err(|e| {
+                                        format!("Failed to fetch statement translation: {e}")
+                                    })?;
+
+                                files.insert(
+                                    PathBuf::from(format!("{}/statement/statement.typ", task.name)),
+                                    statement,
+                                );
+                            }
+
+                            typst_worker.send_input(TypstWorkerInput {
+                                files,
+                                extra_fonts: vec![
+                                    "SC".into(),
+                                    "TC".into(),
+                                    "JP".into(),
+                                    "KR".into(),
+                                ],
                             });
+                            let response = typst_worker.next().await.unwrap();
+
+                            let document = response.document.ok_or_else(|| {
+                                "Failed to compile statement translation: no output".to_string()
+                            })?;
+                            task_pdfs.push(document.pdf);
                         }
 
-                        let files: Vec<Result<(PathBuf, _), Error>> = futures.collect().await;
-                        let files: Result<HashMap<PathBuf, _>, Error> = files.into_iter().collect();
+                        Ok::<_, String>(task_pdfs)
+                    }
+                    .await;
 
-                        let mut files = match files {
-                            Ok(files) => files,
-                            Err(e) => {
-                                show_error!("Failed to fetch statement files: {e}");
-                                return;
+                    let task_pdfs = match compile_result {
+                        Ok(pdfs) => pdfs,
+                        Err(msg) => {
+                            show_error!("{msg}");
+                            let _ = print_ctx.is_printing.try_set(false);
+                            return;
+                        }
+                    };
+
+                    if !task_pdfs.is_empty() {
+                        use lopdf::{Dictionary, Document, Object};
+
+                        let mut merged_doc = Document::with_version("1.7");
+                        let mut pages_kids = Vec::new();
+                        let mut total_pages = 0;
+
+                        let mut pages_dict = Dictionary::new();
+                        pages_dict.set("Type", Object::Name(b"Pages".to_vec()));
+                        pages_dict.set("Kids", Object::Array(vec![]));
+                        pages_dict.set("Count", Object::Integer(0));
+                        let pages_id = merged_doc.add_object(pages_dict);
+
+                        for (i, pdf_bytes) in task_pdfs.into_iter().enumerate() {
+                            let mut doc = Document::load_mem(&pdf_bytes).unwrap();
+
+                            if i > 0 && total_pages % 2 != 0 {
+                                // Add blank page
+                                let last_page_ref = match pages_kids.last().unwrap() {
+                                    Object::Reference(r) => *r,
+                                    _ => unreachable!(),
+                                };
+                                let last_page = merged_doc
+                                    .get_object(last_page_ref)
+                                    .unwrap()
+                                    .as_dict()
+                                    .unwrap();
+                                let media_box = last_page.get(b"MediaBox").unwrap().clone();
+
+                                let mut blank_page = Dictionary::new();
+                                blank_page.set("Type", Object::Name(b"Page".to_vec()));
+                                blank_page.set("Parent", Object::Reference(pages_id));
+                                blank_page.set("MediaBox", media_box);
+                                blank_page.set("Contents", Object::Array(vec![]));
+                                blank_page.set("Resources", Dictionary::new());
+
+                                let blank_page_id = merged_doc.add_object(blank_page);
+                                pages_kids.push(Object::Reference(blank_page_id));
+                                total_pages += 1;
                             }
-                        };
 
-                        if let Some(lang_id) = lang_id {
-                            let translation = task
-                                .translations
-                                .into_iter()
-                                .find(|t| t.language_id == lang_id);
-                            let Some(Translation {
-                                content_hash: Some(hash),
-                                ..
-                            }) = translation
-                            else {
-                                show_error!("Untranslated statement!");
-                                return;
-                            };
+                            doc.renumber_objects_with(merged_doc.max_id + 1);
+                            let pages = doc.get_pages();
 
-                            let statement = match file_get(&hash, "statement.typ").await {
-                                Ok(statement) => statement,
-                                Err(e) => {
-                                    show_error!("Failed to fetch statement translation: {e}");
-                                    return;
-                                }
-                            };
+                            for (_, page_id) in pages {
+                                let page =
+                                    doc.get_object_mut(page_id).unwrap().as_dict_mut().unwrap();
+                                page.set("Parent", Object::Reference(pages_id));
+                                pages_kids.push(Object::Reference(page_id));
+                                total_pages += 1;
+                            }
 
-                            files.insert(
-                                PathBuf::from(format!("{}/statement/statement.typ", task.name)),
-                                statement,
-                            );
+                            for (id, object) in doc.objects {
+                                merged_doc.objects.insert(id, object);
+                            }
+                            merged_doc.max_id = doc.max_id;
                         }
 
-                        typst_worker.send_input(TypstWorkerInput {
-                            files,
-                            extra_fonts: vec!["SC".into(), "TC".into(), "JP".into(), "KR".into()],
-                        });
-                        let response = typst_worker.next().await.unwrap();
+                        if let Some(Object::Dictionary(dict)) =
+                            merged_doc.objects.get_mut(&pages_id)
+                        {
+                            dict.set("Kids", Object::Array(pages_kids));
+                            dict.set("Count", Object::Integer(total_pages));
+                        }
 
-                        let document = match response.document {
-                            Some(doc) => doc,
-                            None => {
-                                show_error!("Failed to compile statement translation: no output");
-                                return;
-                            }
-                        };
-                        task_pdfs.push(document.pdf);
-                    }
+                        let mut catalog_dict = Dictionary::new();
+                        catalog_dict.set("Type", Object::Name(b"Catalog".to_vec()));
+                        catalog_dict.set("Pages", Object::Reference(pages_id));
+                        let catalog_id = merged_doc.add_object(catalog_dict);
+                        merged_doc
+                            .trailer
+                            .set("Root", Object::Reference(catalog_id));
 
-                    if task_pdfs.is_empty() {
-                        return;
-                    }
+                        let mut merged_pdf = Vec::new();
+                        merged_doc.save_to(&mut merged_pdf).unwrap();
 
-                    use lopdf::{Dictionary, Document, Object};
-
-                    let mut merged_doc = Document::with_version("1.7");
-                    let mut pages_kids = Vec::new();
-                    let mut total_pages = 0;
-
-                    let mut pages_dict = Dictionary::new();
-                    pages_dict.set("Type", Object::Name(b"Pages".to_vec()));
-                    pages_dict.set("Kids", Object::Array(vec![]));
-                    pages_dict.set("Count", Object::Integer(0));
-                    let pages_id = merged_doc.add_object(pages_dict);
-
-                    for (i, pdf_bytes) in task_pdfs.into_iter().enumerate() {
-                        let mut doc = Document::load_mem(&pdf_bytes).unwrap();
-
-                        if i > 0 && total_pages % 2 != 0 {
-                            // Add blank page
-                            let last_page_ref = match pages_kids.last().unwrap() {
-                                Object::Reference(r) => *r,
-                                _ => unreachable!(),
-                            };
-                            let last_page = merged_doc
-                                .get_object(last_page_ref)
-                                .unwrap()
-                                .as_dict()
+                        let array8 = js_sys::Uint8Array::from(merged_pdf.as_slice());
+                        let array = js_sys::Array::of1(&array8);
+                        let opts = web_sys::BlobPropertyBag::new();
+                        opts.set_type("application/pdf");
+                        let blob =
+                            web_sys::Blob::new_with_u8_array_sequence_and_options(&array, &opts)
                                 .unwrap();
-                            let media_box = last_page.get(b"MediaBox").unwrap().clone();
 
-                            let mut blank_page = Dictionary::new();
-                            blank_page.set("Type", Object::Name(b"Page".to_vec()));
-                            blank_page.set("Parent", Object::Reference(pages_id));
-                            blank_page.set("MediaBox", media_box);
-                            blank_page.set("Contents", Object::Array(vec![]));
-                            blank_page.set("Resources", Dictionary::new());
+                        let url = web_sys::Url::create_object_url_with_blob(&blob).unwrap();
+                        web_sys::window()
+                            .unwrap()
+                            .open_with_url(&url)
+                            .unwrap_or(None);
 
-                            let blank_page_id = merged_doc.add_object(blank_page);
-                            pages_kids.push(Object::Reference(blank_page_id));
-                            total_pages += 1;
+                        if let Some(contestant_id) = contestant_id_to_mark {
+                            toggle_printed(contestant_id, true);
                         }
-
-                        doc.renumber_objects_with(merged_doc.max_id + 1);
-                        let pages = doc.get_pages();
-
-                        for (_, page_id) in pages {
-                            let page = doc.get_object_mut(page_id).unwrap().as_dict_mut().unwrap();
-                            page.set("Parent", Object::Reference(pages_id));
-                            pages_kids.push(Object::Reference(page_id));
-                            total_pages += 1;
-                        }
-
-                        for (id, object) in doc.objects {
-                            merged_doc.objects.insert(id, object);
-                        }
-                        merged_doc.max_id = doc.max_id;
                     }
 
-                    if let Some(Object::Dictionary(dict)) = merged_doc.objects.get_mut(&pages_id) {
-                        dict.set("Kids", Object::Array(pages_kids));
-                        dict.set("Count", Object::Integer(total_pages));
-                    }
-
-                    let mut catalog_dict = Dictionary::new();
-                    catalog_dict.set("Type", Object::Name(b"Catalog".to_vec()));
-                    catalog_dict.set("Pages", Object::Reference(pages_id));
-                    let catalog_id = merged_doc.add_object(catalog_dict);
-                    merged_doc
-                        .trailer
-                        .set("Root", Object::Reference(catalog_id));
-
-                    let mut merged_pdf = Vec::new();
-                    merged_doc.save_to(&mut merged_pdf).unwrap();
-
-                    let array8 = js_sys::Uint8Array::from(merged_pdf.as_slice());
-                    let array = js_sys::Array::of1(&array8);
-                    let opts = web_sys::BlobPropertyBag::new();
-                    opts.set_type("application/pdf");
-                    let blob = web_sys::Blob::new_with_u8_array_sequence_and_options(&array, &opts)
-                        .unwrap();
-
-                    let url = web_sys::Url::create_object_url_with_blob(&blob).unwrap();
-                    web_sys::window()
-                        .unwrap()
-                        .open_with_url(&url)
-                        .unwrap_or(None);
-
-                    if let Some(contestant_id) = contestant_id_to_mark {
-                        toggle_printed(contestant_id, true);
-                    }
+                    let _ = print_ctx.is_printing.try_set(false);
                 });
             });
         },
@@ -447,7 +473,7 @@ pub fn Contest(contest_id: i64) -> impl IntoView {
                         <h3 class="card-title text-xl">"Task en_ISC"</h3>
                         <button
                             class="btn btn-outline btn-sm"
-                            disabled=move || tasks.get().is_empty()
+                            disabled=move || tasks.get().is_empty() || print_ctx.is_printing.get()
                             on:click=move |_| print_isc.read()()
                         >
                             "Print all en_ISC"
@@ -471,6 +497,7 @@ pub fn Contest(contest_id: i64) -> impl IntoView {
                                                 <td>
                                                     <button
                                                         class="btn btn-outline btn-xs"
+                                                        disabled=move || print_ctx.is_printing.get()
                                                         on:click=move |_| print_task_isc
                                                             .read()(task_to_print.clone())
                                                     >
@@ -537,6 +564,7 @@ pub fn Contest(contest_id: i64) -> impl IntoView {
                                                 <td>
                                                     <button
                                                         class="btn btn-accent btn-sm"
+                                                        disabled=move || print_ctx.is_printing.get()
                                                         on:click=move |_| do_print
                                                             .read()(contestant.clone(), lang_id())
                                                     >
@@ -658,6 +686,7 @@ pub fn Contest(contest_id: i64) -> impl IntoView {
                                                     <td>
                                                         <button
                                                             class="btn btn-primary btn-xs"
+                                                            disabled=move || print_ctx.is_printing.get()
                                                             on:click=move |_| do_print
                                                                 .read()(contestant.clone(), lang_id)
                                                         >
