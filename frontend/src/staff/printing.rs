@@ -13,6 +13,7 @@ use gloo_worker::reactor::ReactorBridge;
 use leptos::either::Either;
 use leptos::prelude::*;
 use leptos::task::spawn_local_scoped;
+use wasm_bindgen::JsCast;
 
 use crate::api_wrapper::{api_get, api_post, file_get};
 use crate::util::{EmptyRow, Icon, LoadError, LoadingState};
@@ -104,6 +105,35 @@ fn merge_pdfs(task_pdfs: Vec<Vec<u8>>) -> Result<Vec<u8>, String> {
         .save_to(&mut merged_pdf)
         .map_err(|e| format!("Failed to save merged PDF: {e}"))?;
     Ok(merged_pdf)
+}
+
+fn open_or_download_pdf(merged_pdf: &[u8]) -> Result<(), String> {
+    let array8 = js_sys::Uint8Array::from(merged_pdf);
+    let array = js_sys::Array::of1(&array8);
+    let opts = web_sys::BlobPropertyBag::new();
+    opts.set_type("application/pdf");
+    let blob = web_sys::Blob::new_with_u8_array_sequence_and_options(&array, &opts)
+        .map_err(|e| format!("{e:?}"))?;
+    let url = web_sys::Url::create_object_url_with_blob(&blob).map_err(|e| format!("{e:?}"))?;
+    let w = window();
+    if matches!(w.open_with_url(&url), Ok(Some(_))) {
+        return Ok(());
+    }
+    let d = w.document().ok_or("no document")?;
+    let a = d
+        .create_element("a")
+        .map_err(|e| format!("{e:?}"))?
+        .dyn_into::<web_sys::HtmlAnchorElement>()
+        .map_err(|e| format!("{e:?}"))?;
+    a.set_download("statement.pdf");
+    a.set_href(&url);
+    d.body()
+        .ok_or("no body")?
+        .append_child(&a)
+        .map_err(|e| format!("{e:?}"))?;
+    a.click();
+    a.remove();
+    Ok(())
 }
 
 #[component]
@@ -444,29 +474,14 @@ pub fn Contest(contest_id: i64) -> impl IntoView {
                     };
 
                     if !task_pdfs.is_empty() {
-                        match merge_pdfs(task_pdfs) {
-                            Ok(merged_pdf) => {
-                                let array8 = js_sys::Uint8Array::from(merged_pdf.as_slice());
-                                let array = js_sys::Array::of1(&array8);
-                                let opts = web_sys::BlobPropertyBag::new();
-                                opts.set_type("application/pdf");
-                                let blob = web_sys::Blob::new_with_u8_array_sequence_and_options(
-                                    &array, &opts,
-                                )
-                                .unwrap();
-
-                                let url = web_sys::Url::create_object_url_with_blob(&blob).unwrap();
-                                web_sys::window()
-                                    .unwrap()
-                                    .open_with_url(&url)
-                                    .unwrap_or(None);
-
+                        match merge_pdfs(task_pdfs).and_then(|pdf| open_or_download_pdf(&pdf)) {
+                            Ok(()) => {
                                 if let Some(contestant_id) = contestant_id_to_mark {
                                     toggle_printed(contestant_id, true);
                                 }
                             }
                             Err(e) => {
-                                show_error!("Failed to merge PDFs: {e}");
+                                show_error!("Failed to generate PDF: {e}");
                             }
                         }
                     }
