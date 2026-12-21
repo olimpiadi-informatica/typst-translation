@@ -3,6 +3,7 @@ use tracing::info;
 use wasm_bindgen::JsCast;
 use web_sys::HtmlAnchorElement;
 
+use crate::compilation_manager::CompilationStatus;
 use crate::typst::{TypstCompilationMessage, TypstCompilationResult};
 use crate::util::Icon;
 
@@ -65,6 +66,7 @@ fn download(name: &str, data: &[u8]) {
 #[component]
 pub fn CompilationResults(
     #[prop(into)] results: Signal<TypstCompilationResult>,
+    #[prop(into)] status: Signal<CompilationStatus>,
     #[prop(optional, into)] class: Option<String>,
 ) -> impl IntoView {
     let (tab, set_tab) = signal(PREVIEW.to_string());
@@ -121,14 +123,32 @@ pub fn CompilationResults(
                         }>{num_messages}</span>
                     </button>
                 </div>
-                <button
-                    class="btn btn-ghost btn-sm gap-2"
-                    disabled=move || results.read().document.is_none()
-                    on:click=download_pdf
-                >
-                    <Icon icon=icondata::AiDownloadOutlined />
-                    "PDF"
-                </button>
+                <div class="flex items-center gap-2">
+                    {move || match status.get() {
+                        CompilationStatus::OutOfDate => {
+                            view! {
+                                <span class="flex items-center gap-1 text-xs opacity-70">
+                                    <span class="loading loading-spinner loading-xs"></span>
+                                    "Compiling..."
+                                </span>
+                            }
+                                .into_any()
+                        }
+                        CompilationStatus::CompilationFailure => {
+                            view! { <span class="badge badge-error badge-sm">"Error"</span> }
+                                .into_any()
+                        }
+                        CompilationStatus::Ready => ().into_any(),
+                    }}
+                    <button
+                        class="btn btn-ghost btn-sm gap-2"
+                        disabled=move || results.read().document.is_none()
+                        on:click=download_pdf
+                    >
+                        <Icon icon=icondata::AiDownloadOutlined />
+                        "PDF"
+                    </button>
+                </div>
             </div>
             <div class="flex-1 overflow-y-auto overflow-x-hidden p-4">
                 <div class:hidden=move || tab.get() != PREVIEW>

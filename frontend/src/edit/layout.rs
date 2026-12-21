@@ -124,7 +124,11 @@ pub fn SplitEditorLayout(
                     class="h-full w-full lg:flex-1 lg:block min-w-0"
                     class:hidden=move || mobile_pane.get() != "preview"
                 >
-                    <CompilationResults results=compilation_manager.get_result() class="h-full" />
+                    <CompilationResults
+                        results=compilation_manager.get_result()
+                        status=compilation_manager.get_status()
+                        class="h-full"
+                    />
                 </div>
             </div>
         </div>

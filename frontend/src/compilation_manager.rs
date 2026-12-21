@@ -15,6 +15,7 @@ use web_time::Instant;
 use crate::TypstWorker;
 use crate::typst::{TypstCompilationResult, TypstWorkerInput};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CompilationStatus {
     Ready,
     OutOfDate,
@@ -68,7 +69,6 @@ impl CompilationManager {
         self.0.result.read_only().into()
     }
 
-    #[allow(dead_code)]
     pub fn get_status(&self) -> Signal<CompilationStatus> {
         self.0.status.read_only().into()
     }
