@@ -24,6 +24,88 @@ struct PrintContext {
     is_printing: RwSignal<bool>,
 }
 
+fn merge_pdfs(task_pdfs: Vec<Vec<u8>>) -> Result<Vec<u8>, String> {
+    use lopdf::{Dictionary, Document, Object};
+
+    let mut merged_doc = Document::with_version("1.7");
+    let mut pages_kids = Vec::new();
+    let mut total_pages = 0;
+
+    let mut pages_dict = Dictionary::new();
+    pages_dict.set("Type", Object::Name(b"Pages".to_vec()));
+    pages_dict.set("Kids", Object::Array(vec![]));
+    pages_dict.set("Count", Object::Integer(0));
+    let pages_id = merged_doc.add_object(pages_dict);
+
+    for (i, pdf_bytes) in task_pdfs.into_iter().enumerate() {
+        let mut doc =
+            Document::load_mem(&pdf_bytes).map_err(|e| format!("Failed to load PDF: {e}"))?;
+
+        if i > 0 && total_pages % 2 != 0 {
+            let last_page_ref = match pages_kids.last().ok_or("Missing previous PDF page")? {
+                Object::Reference(r) => *r,
+                _ => return Err("Invalid PDF page reference".to_string()),
+            };
+            let last_page = merged_doc
+                .get_object(last_page_ref)
+                .and_then(|o| o.as_dict())
+                .map_err(|e| format!("Failed to read PDF page: {e}"))?;
+            let media_box = last_page
+                .get(b"MediaBox")
+                .map_err(|e| format!("Missing MediaBox: {e}"))?
+                .clone();
+
+            let mut blank_page = Dictionary::new();
+            blank_page.set("Type", Object::Name(b"Page".to_vec()));
+            blank_page.set("Parent", Object::Reference(pages_id));
+            blank_page.set("MediaBox", media_box);
+            blank_page.set("Contents", Object::Array(vec![]));
+            blank_page.set("Resources", Dictionary::new());
+
+            let blank_page_id = merged_doc.add_object(blank_page);
+            pages_kids.push(Object::Reference(blank_page_id));
+            total_pages += 1;
+        }
+
+        doc.renumber_objects_with(merged_doc.max_id + 1);
+        let pages = doc.get_pages();
+
+        for (_, page_id) in pages {
+            let page = doc
+                .get_object_mut(page_id)
+                .and_then(|o| o.as_dict_mut())
+                .map_err(|e| format!("Failed to update PDF page: {e}"))?;
+            page.set("Parent", Object::Reference(pages_id));
+            pages_kids.push(Object::Reference(page_id));
+            total_pages += 1;
+        }
+
+        for (id, object) in doc.objects {
+            merged_doc.objects.insert(id, object);
+        }
+        merged_doc.max_id = doc.max_id;
+    }
+
+    if let Some(Object::Dictionary(dict)) = merged_doc.objects.get_mut(&pages_id) {
+        dict.set("Kids", Object::Array(pages_kids));
+        dict.set("Count", Object::Integer(total_pages));
+    }
+
+    let mut catalog_dict = Dictionary::new();
+    catalog_dict.set("Type", Object::Name(b"Catalog".to_vec()));
+    catalog_dict.set("Pages", Object::Reference(pages_id));
+    let catalog_id = merged_doc.add_object(catalog_dict);
+    merged_doc
+        .trailer
+        .set("Root", Object::Reference(catalog_id));
+
+    let mut merged_pdf = Vec::new();
+    merged_doc
+        .save_to(&mut merged_pdf)
+        .map_err(|e| format!("Failed to save merged PDF: {e}"))?;
+    Ok(merged_pdf)
+}
+
 #[component]
 pub fn PrintingPage() -> impl IntoView {
     let all = LocalResource::<Option<All>>::new(|| async {
@@ -362,97 +444,30 @@ pub fn Contest(contest_id: i64) -> impl IntoView {
                     };
 
                     if !task_pdfs.is_empty() {
-                        use lopdf::{Dictionary, Document, Object};
-
-                        let mut merged_doc = Document::with_version("1.7");
-                        let mut pages_kids = Vec::new();
-                        let mut total_pages = 0;
-
-                        let mut pages_dict = Dictionary::new();
-                        pages_dict.set("Type", Object::Name(b"Pages".to_vec()));
-                        pages_dict.set("Kids", Object::Array(vec![]));
-                        pages_dict.set("Count", Object::Integer(0));
-                        let pages_id = merged_doc.add_object(pages_dict);
-
-                        for (i, pdf_bytes) in task_pdfs.into_iter().enumerate() {
-                            let mut doc = Document::load_mem(&pdf_bytes).unwrap();
-
-                            if i > 0 && total_pages % 2 != 0 {
-                                // Add blank page
-                                let last_page_ref = match pages_kids.last().unwrap() {
-                                    Object::Reference(r) => *r,
-                                    _ => unreachable!(),
-                                };
-                                let last_page = merged_doc
-                                    .get_object(last_page_ref)
-                                    .unwrap()
-                                    .as_dict()
-                                    .unwrap();
-                                let media_box = last_page.get(b"MediaBox").unwrap().clone();
-
-                                let mut blank_page = Dictionary::new();
-                                blank_page.set("Type", Object::Name(b"Page".to_vec()));
-                                blank_page.set("Parent", Object::Reference(pages_id));
-                                blank_page.set("MediaBox", media_box);
-                                blank_page.set("Contents", Object::Array(vec![]));
-                                blank_page.set("Resources", Dictionary::new());
-
-                                let blank_page_id = merged_doc.add_object(blank_page);
-                                pages_kids.push(Object::Reference(blank_page_id));
-                                total_pages += 1;
-                            }
-
-                            doc.renumber_objects_with(merged_doc.max_id + 1);
-                            let pages = doc.get_pages();
-
-                            for (_, page_id) in pages {
-                                let page =
-                                    doc.get_object_mut(page_id).unwrap().as_dict_mut().unwrap();
-                                page.set("Parent", Object::Reference(pages_id));
-                                pages_kids.push(Object::Reference(page_id));
-                                total_pages += 1;
-                            }
-
-                            for (id, object) in doc.objects {
-                                merged_doc.objects.insert(id, object);
-                            }
-                            merged_doc.max_id = doc.max_id;
-                        }
-
-                        if let Some(Object::Dictionary(dict)) =
-                            merged_doc.objects.get_mut(&pages_id)
-                        {
-                            dict.set("Kids", Object::Array(pages_kids));
-                            dict.set("Count", Object::Integer(total_pages));
-                        }
-
-                        let mut catalog_dict = Dictionary::new();
-                        catalog_dict.set("Type", Object::Name(b"Catalog".to_vec()));
-                        catalog_dict.set("Pages", Object::Reference(pages_id));
-                        let catalog_id = merged_doc.add_object(catalog_dict);
-                        merged_doc
-                            .trailer
-                            .set("Root", Object::Reference(catalog_id));
-
-                        let mut merged_pdf = Vec::new();
-                        merged_doc.save_to(&mut merged_pdf).unwrap();
-
-                        let array8 = js_sys::Uint8Array::from(merged_pdf.as_slice());
-                        let array = js_sys::Array::of1(&array8);
-                        let opts = web_sys::BlobPropertyBag::new();
-                        opts.set_type("application/pdf");
-                        let blob =
-                            web_sys::Blob::new_with_u8_array_sequence_and_options(&array, &opts)
+                        match merge_pdfs(task_pdfs) {
+                            Ok(merged_pdf) => {
+                                let array8 = js_sys::Uint8Array::from(merged_pdf.as_slice());
+                                let array = js_sys::Array::of1(&array8);
+                                let opts = web_sys::BlobPropertyBag::new();
+                                opts.set_type("application/pdf");
+                                let blob = web_sys::Blob::new_with_u8_array_sequence_and_options(
+                                    &array, &opts,
+                                )
                                 .unwrap();
 
-                        let url = web_sys::Url::create_object_url_with_blob(&blob).unwrap();
-                        web_sys::window()
-                            .unwrap()
-                            .open_with_url(&url)
-                            .unwrap_or(None);
+                                let url = web_sys::Url::create_object_url_with_blob(&blob).unwrap();
+                                web_sys::window()
+                                    .unwrap()
+                                    .open_with_url(&url)
+                                    .unwrap_or(None);
 
-                        if let Some(contestant_id) = contestant_id_to_mark {
-                            toggle_printed(contestant_id, true);
+                                if let Some(contestant_id) = contestant_id_to_mark {
+                                    toggle_printed(contestant_id, true);
+                                }
+                            }
+                            Err(e) => {
+                                show_error!("Failed to merge PDFs: {e}");
+                            }
                         }
                     }
 
