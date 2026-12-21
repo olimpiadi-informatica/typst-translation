@@ -128,3 +128,19 @@ pub fn EmptyRow(
         </Show>
     }
 }
+
+#[component]
+pub fn ErrorPage(title: &'static str) -> impl IntoView {
+    view! {
+        <div class="min-h-screen flex items-center justify-center bg-base-200 p-4">
+            <div class="card bg-base-100 border border-base-300 max-w-md w-full text-center">
+                <div class="card-body items-center gap-3">
+                    <h1 class="text-xl font-bold">{title}</h1>
+                    <A href="/" attr:class="btn btn-primary btn-sm">
+                        "Go to Home"
+                    </A>
+                </div>
+            </div>
+        </div>
+    }
+}

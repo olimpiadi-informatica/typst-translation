@@ -25,7 +25,7 @@ use crate::edit::reset_isc::ResetIsc;
 use crate::editor::{KeyboardMode, KeyboardModeSelect};
 use crate::header::Header;
 use crate::session_token::get_session_token;
-use crate::util::Icon;
+use crate::util::{ErrorPage, Icon};
 use crate::{show_error, show_success};
 
 mod gemini;
@@ -42,20 +42,17 @@ pub fn EditPage() -> impl IntoView {
         params
             .read()
             .get("task")
-            .expect("task param")
-            .parse::<i32>()
-            .expect("task param should be an integer")
+            .and_then(|s| s.parse::<i32>().ok())
     });
 
-    let lang_id = Memo::new(move |_| {
-        params
-            .read()
-            .get("lang")
-            .map(|s| s.parse::<i64>().expect("lang param should be an integer"))
-    });
+    let lang_id = Memo::new(move |_| params.read().get("lang").map(|s| s.parse::<i64>().ok()));
+
+    let invalid_params =
+        Signal::derive(move || task_id.get().is_none() || matches!(lang_id.get(), Some(None)));
 
     let task = LocalResource::<Option<Task>>::new(move || async move {
-        let url = format!("/api/tasks/{}", task_id.get());
+        let task_id = task_id.get()?;
+        let url = format!("/api/tasks/{task_id}");
         match api_get(&url).await {
             Ok(task) => Some(task),
             Err(e) => {
@@ -69,7 +66,8 @@ pub fn EditPage() -> impl IntoView {
         let Some(lang_id) = lang_id.get() else {
             return Some(None);
         };
-        let url = format!("/api/languages/{}", lang_id);
+        let lang_id = lang_id?;
+        let url = format!("/api/languages/{lang_id}");
         match api_get(&url).await {
             Ok(lang) => Some(Some(lang)),
             Err(e) => {
@@ -84,7 +82,7 @@ pub fn EditPage() -> impl IntoView {
         let Some(Some(task)) = task.deref() else {
             return None;
         };
-        let lang_id = lang_id.get();
+        let lang_id = lang_id.get().flatten();
         Some(
             task.translations
                 .iter()
@@ -102,7 +100,8 @@ pub fn EditPage() -> impl IntoView {
     });
 
     let statement_version = LocalResource::<Option<StatementVersion>>::new(move || async move {
-        let url = format!("/api/tasks/{}/statement_versions/latest", task_id.get());
+        let task_id = task_id.get()?;
+        let url = format!("/api/tasks/{task_id}/statement_versions/latest");
         match api_get(&url).await {
             Ok(files) => Some(files),
             Err(e) => {
@@ -114,7 +113,8 @@ pub fn EditPage() -> impl IntoView {
 
     let statement_versions =
         LocalResource::<Option<Vec<StatementVersion>>>::new(move || async move {
-            let url = format!("/api/tasks/{}/statement_versions/all", task_id.get());
+            let task_id = task_id.get()?;
+            let url = format!("/api/tasks/{task_id}/statement_versions/all");
             match api_get(&url).await {
                 Ok(files) => Some(files),
                 Err(e) => {
@@ -232,7 +232,7 @@ pub fn EditPage() -> impl IntoView {
         format!("Task: {} - Lang: {}", task, lang_code)
     });
 
-    let can_edit = Signal::derive(move || lang_id.get().is_some());
+    let can_edit = Signal::derive(move || lang_id.get().flatten().is_some());
 
     let on_ask_edit = move || {
         spawn_local_scoped(async move {
@@ -258,7 +258,7 @@ pub fn EditPage() -> impl IntoView {
 
     let contents = RwSignal::new(String::new());
     let stored = RwSignal::new(String::new());
-    let initialized_for = RwSignal::new(None::<(i32, Option<i64>)>);
+    let initialized_for = RwSignal::new(None::<(Option<i32>, Option<Option<i64>>)>);
 
     Effect::new(move || {
         let key = (task_id.get(), lang_id.get());
@@ -455,11 +455,20 @@ pub fn EditPage() -> impl IntoView {
     });
 
     view! {
-        <div class="flex justify-center items-center h-screen" class:hidden=move || loaded.get()>
+        <Show when=move || invalid_params.get()>
+            <ErrorPage title="Invalid task or language parameter." />
+        </Show>
+        <div
+            class="flex justify-center items-center h-screen"
+            class:hidden=move || loaded.get() || invalid_params.get()
+        >
             <span class="loading loading-spinner loading-lg"></span>
             <span class="ml-2">"Loading statement..."</span>
         </div>
-        <div class="h-screen flex flex-col" class:hidden=move || !loaded.get()>
+        <div
+            class="h-screen flex flex-col"
+            class:hidden=move || !loaded.get() || invalid_params.get()
+        >
             <Header
                 title
                 left_action=view! {
