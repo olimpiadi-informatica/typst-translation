@@ -413,43 +413,46 @@ pub fn EditPage() -> impl IntoView {
     };
 
     let selected_version = RwSignal::new(String::new());
+    let navigate = use_navigate();
 
-    let compare_versions = move |_| {
-        let id_cur = statement_versions
+    let compare_versions = Callback::new(move |_| {
+        let time_old = selected_version.get_untracked();
+        if time_old.is_empty() {
+            return;
+        }
+        let Some(id_cur) = statement_versions
             .read_untracked()
             .as_ref()
             .flatten()
             .and_then(|x| x.first().map(|x| x.id))
-            .unwrap_or_default();
-        let time_old = selected_version.get_untracked();
-        let id_old = statement_versions
+        else {
+            return;
+        };
+        let Some(id_old) = statement_versions
             .read_untracked()
             .as_ref()
             .flatten()
             .and_then(|x| {
                 x.iter()
-                    .filter_map(|x| {
-                        if x.created_at.to_string() == time_old {
-                            Some(x.id)
-                        } else {
-                            None
-                        }
-                    })
-                    .next()
+                    .find(|x| x.created_at.to_string() == time_old)
+                    .map(|x| x.id)
             })
-            .unwrap_or_default();
-        use_navigate()(
-            &format!(
-                "/compare/{}/{id_old}/{id_cur}",
-                task.read()
-                    .as_ref()
-                    .flatten()
-                    .map(|x| x.name.clone())
-                    .unwrap_or_default()
-            ),
+        else {
+            return;
+        };
+        let Some(task_name) = task
+            .read_untracked()
+            .as_ref()
+            .flatten()
+            .map(|x| x.name.clone())
+        else {
+            return;
+        };
+        navigate(
+            &format!("/compare/{task_name}/{id_old}/{id_cur}"),
             Default::default(),
         );
-    };
+    });
 
     view! {
         <div class="flex justify-center items-center h-screen" class:hidden=move || loaded.get()>
@@ -548,7 +551,11 @@ pub fn EditPage() -> impl IntoView {
                                     </option>
                                 </For>
                             </select>
-                            <button class="btn btn-primary btn-xs" on:click=compare_versions>
+                            <button
+                                class="btn btn-primary btn-xs"
+                                disabled=move || selected_version.get().is_empty()
+                                on:click=move |_| compare_versions.run(())
+                            >
                                 "Compare"
                             </button>
                         </div>
