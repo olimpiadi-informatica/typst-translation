@@ -209,13 +209,12 @@ pub fn EditPage() -> impl IntoView {
     let compilation_manager = expect_context::<CompilationManager>();
 
     Effect::new(move || {
-        if task.get().is_some()
-            && lang.get().is_some()
-            && files.get().is_some()
-            && orig_text.get().is_some()
+        if task.get().flatten().is_some()
+            && lang.get().flatten().is_some()
+            && files.get().flatten().is_some()
+            && orig_text.get().flatten().is_some()
         {
             loaded.set(true);
-            // Compile initial state.
             compilation_manager.do_compile(true);
         } else {
             loaded.set(false);
@@ -257,13 +256,17 @@ pub fn EditPage() -> impl IntoView {
     };
 
     let contents = RwSignal::new(String::new());
+    let stored = RwSignal::new(String::new());
+    let initialized_for = RwSignal::new(None::<(i32, Option<i64>)>);
 
     Effect::new(move || {
-        if let Some(text) = orig_text.get()
-            && contents.with_untracked(|x| x.is_empty())
+        let key = (task_id.get(), lang_id.get());
+        if let Some(text) = orig_text.get().flatten()
+            && initialized_for.get_untracked() != Some(key)
         {
-            tracing::info!(ot = ?text);
-            contents.set(text.unwrap_or_default());
+            contents.set(text.clone());
+            stored.set(text);
+            initialized_for.set(Some(key));
         }
     });
 
@@ -335,7 +338,6 @@ pub fn EditPage() -> impl IntoView {
     }
 
     let throttled: Signal<String> = signal_throttled(contents, INTERVAL as f64);
-    let stored = RwSignal::new("".to_owned());
 
     Effect::new(move |_| {
         if loaded.try_get() != Some(true) {
@@ -346,6 +348,9 @@ pub fn EditPage() -> impl IntoView {
         }
         throttled.with(|_| ());
         let text = contents.get_untracked();
+        if text == stored.get_untracked() {
+            return;
+        }
         spawn_local_scoped(async move {
             let task = task.await.unwrap().id;
             let Some(lang) = lang.await.unwrap() else {
