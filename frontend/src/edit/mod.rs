@@ -236,11 +236,12 @@ pub fn EditPage() -> impl IntoView {
 
     let on_ask_edit = move || {
         spawn_local_scoped(async move {
-            let lang = lang.await.flatten().unwrap().id;
-            let task_id = task.await.unwrap().id;
+            let (Some(task_val), Some(Some(lang_val))) = (task.await, lang.await) else {
+                return;
+            };
             let payload = SetTranslationSessionTokenRequest {
-                task_id,
-                language_id: lang,
+                task_id: task_val.id,
+                language_id: lang_val.id,
                 session_token: get_session_token(),
             };
             match api_post("/api/user/set_translation_session_token", &payload).await {
@@ -273,14 +274,15 @@ pub fn EditPage() -> impl IntoView {
     spawn_local(async move {
         loop {
             TimeoutFuture::new(INTERVAL).await;
-            if loaded.try_get_untracked() != Some(true) {
+            match loaded.try_get_untracked() {
+                None => break,
+                Some(false) => continue,
+                Some(true) => {}
+            }
+            if !readonly.try_get_untracked().unwrap_or(false) {
                 continue;
             }
-            if !readonly.get_untracked() {
-                continue;
-            }
-            let task = task.await.unwrap();
-            let Some(lang) = lang.await.unwrap() else {
+            let (Some(task), Some(Some(lang))) = (task.await, lang.await) else {
                 continue;
             };
             let task: Task = match api_get(&format!("/api/tasks/{}", task.id)).await {
@@ -290,19 +292,18 @@ pub fn EditPage() -> impl IntoView {
                     continue;
                 }
             };
-            let translation = task
+            let Some(hash) = task
                 .translations
                 .into_iter()
                 .find(|t| t.language_id == lang.id)
-                .expect("translation should exist");
-            let Some(hash) = translation.content_hash else {
+                .and_then(|t| t.content_hash)
+            else {
                 continue;
             };
             match file_get(&hash, "statement.typ").await {
                 Ok(content) => {
                     let new_text = String::from_utf8_lossy(&content).to_string();
-                    let res = contents.try_set(new_text);
-                    if res.is_some() {
+                    if contents.try_set(new_text).is_some() {
                         break;
                     }
                 }
@@ -352,12 +353,11 @@ pub fn EditPage() -> impl IntoView {
             return;
         }
         spawn_local_scoped(async move {
-            let task = task.await.unwrap().id;
-            let Some(lang) = lang.await.unwrap() else {
+            let (Some(task), Some(Some(lang))) = (task.await, lang.await) else {
                 return;
             };
             let payload = UpdateTranslationRequest {
-                task_id: task,
+                task_id: task.id,
                 language_id: lang.id,
                 content: text.clone().into(),
                 session_token: get_session_token(),
