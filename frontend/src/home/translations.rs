@@ -7,7 +7,7 @@ use leptos::task::spawn_local_scoped;
 use leptos_router::components::A;
 
 use crate::api_wrapper::api_post;
-use crate::util::Card;
+use crate::util::{Card, EmptyRow};
 use crate::{show_error, show_success};
 
 #[component]
@@ -156,6 +156,7 @@ fn Contest(
     };
 
     let contest_name = contest.name.clone();
+    let tasks_empty = tasks.is_empty();
     let transl_langs2 = transl_langs.clone();
     let draw_task = move |task: Task| {
         let task_id = task.id;
@@ -210,6 +211,10 @@ fn Contest(
                     </thead>
                     <tbody>
                         <For each=move || tasks.clone() key=|task| task.id children=draw_task />
+                        <EmptyRow
+                            when=move || tasks_empty
+                            message="No tasks in this contest yet."
+                        />
                     </tbody>
                 </table>
             </div>

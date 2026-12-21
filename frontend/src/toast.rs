@@ -25,6 +25,9 @@ impl ToastContext {
     pub fn push(&self, kind: ToastKind, message: String) {
         let id = Uuid::new_v4();
         self.toasts.update(|toasts| {
+            if toasts.len() >= 5 {
+                toasts.remove(0);
+            }
             toasts.push(Toast {
                 id,
                 kind,
@@ -32,13 +35,18 @@ impl ToastContext {
             });
         });
 
-        // Auto-remove toast after some time
         let toasts_signal = self.toasts;
         leptos::task::spawn_local(async move {
             gloo_timers::future::TimeoutFuture::new(5000).await;
             toasts_signal.update(|toasts| {
                 toasts.retain(|t| t.id != id);
             });
+        });
+    }
+
+    pub fn dismiss(&self, id: Uuid) {
+        self.toasts.update(|toasts| {
+            toasts.retain(|t| t.id != id);
         });
     }
 }
@@ -51,16 +59,24 @@ pub fn ToastProvider(children: Children) -> impl IntoView {
 
     view! {
         {children()}
-        <div class="toast toast-end">
+        <div class="toast toast-end z-50 max-w-md">
             <For each=move || toasts.get() key=|toast| toast.id let(toast)>
                 <div class=format!(
-                    "alert {}",
+                    "alert flex items-center justify-between gap-2 shadow-lg {}",
                     match toast.kind {
                         ToastKind::Success => "alert-success",
                         ToastKind::Error => "alert-error",
                     },
                 )>
-                    <span>{toast.message}</span>
+                    <span class="break-words">{toast.message}</span>
+                    <button
+                        type="button"
+                        class="btn btn-ghost btn-xs btn-square shrink-0"
+                        aria-label="Dismiss notification"
+                        on:click=move |_| context.dismiss(toast.id)
+                    >
+                        "×"
+                    </button>
                 </div>
             </For>
         </div>

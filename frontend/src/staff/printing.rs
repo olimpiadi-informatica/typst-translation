@@ -14,7 +14,7 @@ use leptos::prelude::*;
 use leptos::task::spawn_local_scoped;
 
 use crate::api_wrapper::{api_get, api_post, file_get};
-use crate::util::Icon;
+use crate::util::{EmptyRow, Icon, LoadError, LoadingState};
 use crate::{TypstWorker, TypstWorkerInput, show_error};
 
 #[component]
@@ -32,32 +32,40 @@ pub fn PrintingPage() -> impl IntoView {
 
     view! {
         <div class="container mx-auto max-w-6xl p-2 sm:p-4">
-            {move || match all.get().flatten() {
-                Some(all) => {
-                    Either::Left(
-                        view! {
-                            <div class="flex flex-col gap-12">
-                                <For
-                                    each=move || all.contests.clone()
-                                    key=|contest| contest.contest.id
-                                    let:contest
-                                >
-                                    <Contest contest_id=contest.contest.id />
-                                </For>
+            {move || match all.get() {
+                Some(Some(all)) => {
+                    let contests_empty = all.contests.is_empty();
+                    view! {
+                        <Show when=move || contests_empty>
+                            <div class="card bg-base-100 border border-base-300">
+                                <div class="card-body text-center opacity-60 italic">
+                                    "No contests available."
+                                </div>
                             </div>
-                        },
-                    )
+                        </Show>
+                        <div class="flex flex-col gap-12">
+                            <For
+                                each=move || all.contests.clone()
+                                key=|contest| contest.contest.id
+                                let:contest
+                            >
+                                <Contest contest_id=contest.contest.id />
+                            </For>
+                        </div>
+                    }
+                        .into_any()
                 }
-                None => {
-                    Either::Right(
-                        view! {
-                            <div class="flex flex-col items-center py-12">
-                                <span class="loading loading-spinner loading-lg text-primary"></span>
-                                <p class="mt-4 text-base-content/60">"Loading..."</p>
-                            </div>
-                        },
-                    )
+                Some(None) => {
+                    view! {
+                        <LoadError
+                            message="Failed to load printing data."
+                            class="py-12"
+                            on_retry=Callback::new(move |_| all.refetch())
+                        />
+                    }
+                        .into_any()
                 }
+                None => view! { <LoadingState class="py-12" /> }.into_any(),
             }}
         </div>
     }
@@ -437,7 +445,11 @@ pub fn Contest(contest_id: i64) -> impl IntoView {
                 <div class="card-body">
                     <div class="flex justify-between items-center gap-4">
                         <h3 class="card-title text-xl">"Task en_ISC"</h3>
-                        <button class="btn btn-outline btn-sm" on:click=move |_| print_isc.read()()>
+                        <button
+                            class="btn btn-outline btn-sm"
+                            disabled=move || tasks.get().is_empty()
+                            on:click=move |_| print_isc.read()()
+                        >
                             "Print all en_ISC"
                         </button>
                     </div>
@@ -469,6 +481,11 @@ pub fn Contest(contest_id: i64) -> impl IntoView {
                                         }
                                     }
                                 </For>
+                                <EmptyRow
+                                    when=move || tasks.get().is_empty()
+                                    message="No tasks in this contest yet."
+                                    colspan="2"
+                                />
                             </tbody>
                         </table>
                     </div>
@@ -530,6 +547,11 @@ pub fn Contest(contest_id: i64) -> impl IntoView {
                                         }
                                     }
                                 </For>
+                                <EmptyRow
+                                    when=move || queue_items.get().is_empty()
+                                    message="No contestants waiting to be printed."
+                                    colspan="3"
+                                />
                             </tbody>
                         </table>
                     </div>
@@ -537,49 +559,59 @@ pub fn Contest(contest_id: i64) -> impl IntoView {
             </div>
 
             <div class="card bg-base-100 border border-base-300">
-                <div class="card-body p-0 overflow-x-auto">
-                    <table class="table table-zebra w-full">
-                        <thead>
-                            <tr>
-                                <th>"User"</th>
-                                <th>"Finalized"</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            <For
-                                each=move || user_contest_status.get().unwrap_or_default()
-                                key=|ucs| ucs.id
-                                let:ucs
-                            >
+                <div class="card-body">
+                    <h3 class="card-title text-xl mb-2">"Finalization Status"</h3>
+                    <div class="overflow-x-auto">
+                        <table class="table table-zebra w-full">
+                            <thead>
                                 <tr>
-                                    <td>
-                                        {move || {
-                                            users
-                                                .get()
-                                                .get(&ucs.user_id)
-                                                .map(|u| u.username.clone())
-                                                .unwrap_or_default()
-                                        }}
-                                    </td>
-                                    <td>
-                                        {move || {
-                                            if ucs.finalized_translations {
-                                                Either::Left(
-                                                    view! {
-                                                        <span class="text-success">
-                                                            <Icon icon=icondata::BsCheckSquare />
-                                                        </span>
-                                                    },
-                                                )
-                                            } else {
-                                                Either::Right(())
-                                            }
-                                        }}
-                                    </td>
+                                    <th>"User"</th>
+                                    <th>"Finalized"</th>
                                 </tr>
-                            </For>
-                        </tbody>
-                    </table>
+                            </thead>
+                            <tbody>
+                                <For
+                                    each=move || user_contest_status.get().unwrap_or_default()
+                                    key=|ucs| ucs.id
+                                    let:ucs
+                                >
+                                    <tr>
+                                        <td>
+                                            {move || {
+                                                users
+                                                    .get()
+                                                    .get(&ucs.user_id)
+                                                    .map(|u| u.username.clone())
+                                                    .unwrap_or_default()
+                                            }}
+                                        </td>
+                                        <td>
+                                            {move || {
+                                                if ucs.finalized_translations {
+                                                    Either::Left(
+                                                        view! {
+                                                            <span class="text-success">
+                                                                <Icon icon=icondata::BsCheckSquare />
+                                                            </span>
+                                                        },
+                                                    )
+                                                } else {
+                                                    Either::Right(())
+                                                }
+                                            }}
+                                        </td>
+                                    </tr>
+                                </For>
+                                <EmptyRow
+                                    when=move || {
+                                        user_contest_status.get().unwrap_or_default().is_empty()
+                                    }
+                                    message="No users found."
+                                    colspan="2"
+                                />
+                            </tbody>
+                        </table>
+                    </div>
                 </div>
             </div>
 

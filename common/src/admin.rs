@@ -6,7 +6,7 @@ use crate::language::Language;
 use crate::user::User;
 use crate::user_contest_status::UserContestStatus;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AdminUserOverview {
     pub user: User,
     pub languages: Vec<Language>,

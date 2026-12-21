@@ -2,7 +2,6 @@ use common::admin::CreateContestRequest;
 use common::contest::All;
 use common::translation::ImportTaskPayload;
 use js_sys::Uint8Array;
-use leptos::either::Either;
 use leptos::html;
 use leptos::prelude::*;
 use leptos::task::spawn_local_scoped;
@@ -11,7 +10,7 @@ use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::JsFuture;
 
 use crate::api_wrapper::{api_get, api_post};
-use crate::util::Card;
+use crate::util::{Card, EmptyRow, LoadError, LoadingState};
 use crate::{show_error, show_success};
 
 #[component]
@@ -111,109 +110,106 @@ pub fn AdminTasksPage() -> impl IntoView {
         <div class="flex flex-col gap-8">
             <div class="flex flex-col md:flex-row gap-8 items-start justify-center">
                 <Card title="Import Task" class="max-w-lg w-full">
-                    {move || match all_data.get().flatten() {
-                        Some(all) => {
-                            Either::Left(
-                                view! {
-                                    <form
-                                        class="flex flex-col gap-4"
-                                        on:submit=move |ev| {
-                                            ev.prevent_default();
-                                            do_import()
-                                        }
-                                    >
-                                        <fieldset class="fieldset w-full">
-                                            <legend class="fieldset-legend">"Select Contest"</legend>
-                                            <select
-                                                class="select select-bordered w-full"
-                                                required=true
-                                                on:change=move |ev| {
-                                                    contest_id_signal.set(event_target_value(&ev));
-                                                }
+                    {move || match all_data.get() {
+                        Some(Some(all)) => {
+                            view! {
+                                <form
+                                    class="flex flex-col gap-4"
+                                    on:submit=move |ev| {
+                                        ev.prevent_default();
+                                        do_import()
+                                    }
+                                >
+                                    <fieldset class="fieldset w-full">
+                                        <legend class="fieldset-legend">"Select Contest"</legend>
+                                        <select
+                                            class="select select-bordered w-full"
+                                            required=true
+                                            on:change=move |ev| {
+                                                contest_id_signal.set(event_target_value(&ev));
+                                            }
+                                        >
+                                            <option
+                                                value=""
+                                                disabled
+                                                selected=move || contest_id_signal.get().is_empty()
                                             >
-                                                <option
-                                                    value=""
-                                                    disabled
-                                                    selected=move || contest_id_signal.get().is_empty()
-                                                >
-                                                    "Choose a contest"
-                                                </option>
-                                                <For
-                                                    each=move || all.contests.clone()
-                                                    key=|c| c.contest.id
-                                                    let:c
-                                                >
-                                                    <option value=c.contest.id>{c.contest.name}</option>
-                                                </For>
-                                            </select>
-                                        </fieldset>
-
-                                        <label class="label cursor-pointer justify-start gap-3">
-                                            <input
-                                                type="checkbox"
-                                                class="checkbox checkbox-primary"
-                                                checked=update_signal
-                                                on:change=move |ev| {
-                                                    update_signal.set(event_target_checked(&ev));
-                                                }
-                                            />
-                                            <span>"Update existing tasks"</span>
-                                        </label>
-
-                                        <fieldset class="fieldset w-full">
-                                            <legend class="fieldset-legend whitespace-normal break-words">
-                                                <span>
-                                                    "Task ZIP files ("
-                                                    <code class="text-primary break-all sm:break-normal">
-                                                        "task-maker-tools export-booklet"
-                                                    </code> ")"
-                                                </span>
-                                            </legend>
-                                            <input
-                                                type="file"
-                                                class="file-input file-input-bordered w-full"
-                                                accept="application/zip"
-                                                multiple=true
-                                                required=true
-                                                node_ref=input_ref
-                                            />
-                                        </fieldset>
-
-                                        <div class="card-actions justify-end mt-4">
-                                            <button
-                                                type="submit"
-                                                class="btn btn-primary w-full"
-                                                disabled=loading
+                                                "Choose a contest"
+                                            </option>
+                                            <For
+                                                each=move || all.contests.clone()
+                                                key=|c| c.contest.id
+                                                let:c
                                             >
-                                                {move || {
-                                                    if loading.get() {
-                                                        view! {
-                                                            <span class="loading loading-spinner loading-xs"></span>
-                                                            "Importing..."
-                                                        }
-                                                            .into_any()
-                                                    } else {
-                                                        view! { "Import" }.into_any()
+                                                <option value=c.contest.id>{c.contest.name}</option>
+                                            </For>
+                                        </select>
+                                    </fieldset>
+
+                                    <label class="label cursor-pointer justify-start gap-3">
+                                        <input
+                                            type="checkbox"
+                                            class="checkbox checkbox-primary"
+                                            checked=update_signal
+                                            on:change=move |ev| {
+                                                update_signal.set(event_target_checked(&ev));
+                                            }
+                                        />
+                                        <span>"Update existing tasks"</span>
+                                    </label>
+
+                                    <fieldset class="fieldset w-full">
+                                        <legend class="fieldset-legend whitespace-normal break-words">
+                                            <span>
+                                                "Task ZIP files ("
+                                                <code class="text-primary break-all sm:break-normal">
+                                                    "task-maker-tools export-booklet"
+                                                </code> ")"
+                                            </span>
+                                        </legend>
+                                        <input
+                                            type="file"
+                                            class="file-input file-input-bordered w-full"
+                                            accept="application/zip"
+                                            multiple=true
+                                            required=true
+                                            node_ref=input_ref
+                                        />
+                                    </fieldset>
+
+                                    <div class="card-actions justify-end mt-4">
+                                        <button
+                                            type="submit"
+                                            class="btn btn-primary w-full"
+                                            disabled=loading
+                                        >
+                                            {move || {
+                                                if loading.get() {
+                                                    view! {
+                                                        <span class="loading loading-spinner loading-xs"></span>
+                                                        "Importing..."
                                                     }
-                                                }}
-                                            </button>
-                                        </div>
-                                    </form>
-                                },
-                            )
-                        }
-                        None => {
-                            Either::Right(
-                                view! {
-                                    <div class="flex flex-col items-center py-8">
-                                        <span class="loading loading-spinner loading-lg text-primary"></span>
-                                        <p class="mt-4 text-base-content/60">
-                                            "Loading contests..."
-                                        </p>
+                                                        .into_any()
+                                                } else {
+                                                    view! { "Import" }.into_any()
+                                                }
+                                            }}
+                                        </button>
                                     </div>
-                                },
-                            )
+                                </form>
+                            }
+                                .into_any()
                         }
+                        Some(None) => {
+                            view! {
+                                <LoadError
+                                    message="Failed to load contests."
+                                    on_retry=Callback::new(move |_| all_data.refetch())
+                                />
+                            }
+                                .into_any()
+                        }
+                        None => view! { <LoadingState message="Loading contests..." /> }.into_any(),
                     }}
                 </Card>
 
@@ -264,64 +260,88 @@ pub fn AdminTasksPage() -> impl IntoView {
             <div class="w-full">
                 <h2 class="text-2xl font-bold mb-4">"Tasks"</h2>
                 <div class="flex flex-col gap-8">
-                    {move || match all_data.get().flatten() {
-                        Some(all) => {
-                            Either::Left(
-                                view! {
-                                    <For
-                                        each=move || all.contests.clone()
-                                        key=|c| c.contest.id
-                                        let:c
-                                    >
-                                        <Card header=view! {
-                                            <div class="flex justify-between items-center border-b border-base-300 pb-2 mb-4">
-                                                <h3 class="card-title text-lg">
-                                                    "Contest: " {c.contest.name}
-                                                </h3>
-                                                <a
-                                                    class="btn btn-outline btn-sm"
-                                                    href=format!(
-                                                        "/api/admin/export/translations/{}",
-                                                        c.contest.id,
-                                                    )
-                                                    target="_blank"
-                                                >
-                                                    "Export Translations"
-                                                </a>
-                                            </div>
-                                        }
-                                            .into_any()>
-                                            <div class="overflow-x-auto">
-                                                <table class="table table-zebra w-full">
-                                                    <thead>
-                                                        <tr>
-                                                            <th>"Task Name"</th>
-                                                            <th class="w-32 whitespace-nowrap">"Actions"</th>
-                                                        </tr>
-                                                    </thead>
-                                                    <tbody>
-                                                        <For each=move || c.tasks.clone() key=|t| t.id let:t>
+                    {move || match all_data.get() {
+                        Some(Some(all)) => {
+                            let contests_empty = all.contests.is_empty();
+                            view! {
+                                <Show when=move || contests_empty>
+                                    <div class="card bg-base-100 border border-base-300">
+                                        <div class="card-body text-center opacity-60 italic">
+                                            "No contests created yet."
+                                        </div>
+                                    </div>
+                                </Show>
+                                <For each=move || all.contests.clone() key=|c| c.contest.id let:c>
+                                    {
+                                        let tasks_empty = c.tasks.is_empty();
+                                        view! {
+                                            <Card header=view! {
+                                                <div class="flex justify-between items-center border-b border-base-300 pb-2 mb-4">
+                                                    <h3 class="card-title text-lg">
+                                                        "Contest: " {c.contest.name}
+                                                    </h3>
+                                                    <a
+                                                        class="btn btn-outline btn-sm"
+                                                        href=format!(
+                                                            "/api/admin/export/translations/{}",
+                                                            c.contest.id,
+                                                        )
+                                                        target="_blank"
+                                                    >
+                                                        "Export Translations"
+                                                    </a>
+                                                </div>
+                                            }
+                                                .into_any()>
+                                                <div class="overflow-x-auto">
+                                                    <table class="table table-zebra w-full">
+                                                        <thead>
                                                             <tr>
-                                                                <td>{t.name}</td>
-                                                                <td class="whitespace-nowrap">
-                                                                    <A
-                                                                        href=format!("/admin/task/{}/edit", t.id)
-                                                                        attr:class="btn btn-secondary btn-sm"
-                                                                    >
-                                                                        "Edit Files"
-                                                                    </A>
-                                                                </td>
+                                                                <th>"Task Name"</th>
+                                                                <th class="w-32 whitespace-nowrap">"Actions"</th>
                                                             </tr>
-                                                        </For>
-                                                    </tbody>
-                                                </table>
-                                            </div>
-                                        </Card>
-                                    </For>
-                                },
-                            )
+                                                        </thead>
+                                                        <tbody>
+                                                            <For each=move || c.tasks.clone() key=|t| t.id let:t>
+                                                                <tr>
+                                                                    <td>{t.name}</td>
+                                                                    <td class="whitespace-nowrap">
+                                                                        <A
+                                                                            href=format!("/admin/task/{}/edit", t.id)
+                                                                            attr:class="btn btn-secondary btn-sm"
+                                                                        >
+                                                                            "Edit Files"
+                                                                        </A>
+                                                                    </td>
+                                                                </tr>
+                                                            </For>
+                                                            <EmptyRow
+                                                                when=move || tasks_empty
+                                                                message="No tasks imported for this contest yet."
+                                                                colspan="2"
+                                                            />
+                                                        </tbody>
+                                                    </table>
+                                                </div>
+                                            </Card>
+                                        }
+                                    }
+                                </For>
+                            }
+                                .into_any()
                         }
-                        None => Either::Right(view! { <p>"Loading tasks..."</p> }),
+                        Some(None) => {
+                            view! {
+                                <div class="card bg-base-100 border border-base-300">
+                                    <LoadError
+                                        message="Failed to load tasks."
+                                        on_retry=Callback::new(move |_| all_data.refetch())
+                                    />
+                                </div>
+                            }
+                                .into_any()
+                        }
+                        None => view! { <LoadingState message="Loading tasks..." /> }.into_any(),
                     }}
                 </div>
             </div>

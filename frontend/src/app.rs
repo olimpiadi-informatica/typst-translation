@@ -1,5 +1,5 @@
 use leptos::prelude::*;
-use leptos_router::components::{ParentRoute, Route, Router, Routes};
+use leptos_router::components::{A, ParentRoute, Route, Router, Routes};
 use leptos_router::path;
 use leptos_use::{ColorMode, UseColorModeOptions, use_color_mode_with_options};
 
@@ -46,7 +46,23 @@ pub fn App() -> impl IntoView {
         <ToastProvider>
             <ExtUserProvider>
                 <Router>
-                    <Routes fallback=|| view! { <h1>"404 Not found."</h1> }>
+                    <Routes fallback=|| {
+                        view! {
+                            <div class="min-h-screen flex items-center justify-center bg-base-200 p-4">
+                                <div class="card bg-base-100 border border-base-300 max-w-md w-full text-center">
+                                    <div class="card-body items-center">
+                                        <h1 class="text-4xl font-bold">"404"</h1>
+                                        <p class="opacity-70">"Page not found."</p>
+                                        <div class="card-actions mt-4">
+                                            <A href="/" attr:class="btn btn-primary btn-sm">
+                                                "Go to Home"
+                                            </A>
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+                        }
+                    }>
                         <ParentRoute path=path!("/admin") view=AdminProvider>
                             <ParentRoute path=path!("") view=AdminPanelLayout>
                                 <Route path=path!("") view=AdminUsersPage />

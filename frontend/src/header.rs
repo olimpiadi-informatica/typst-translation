@@ -85,10 +85,12 @@ pub fn Header(
                             }
                         }) />
                     </button>
-                    <Show when=move || user_context.get_ext_user_untracked().user.is_some()>
+                    <Show when=move || user_context.get_user().is_some()>
                         <span class="text-sm hidden sm:inline">"User:"</span>
                         <code class="bg-base-200 px-2 py-1 rounded text-sm">
-                            {move || user_context.get_user_untracked().username}
+                            {move || {
+                                user_context.get_user().map(|u| u.username).unwrap_or_default()
+                            }}
                         </code>
                     </Show>
                     <button class="btn btn-primary btn-sm" on:click=do_logout>

@@ -82,3 +82,49 @@ pub fn NavTabs(
         </div>
     }
 }
+
+#[component]
+pub fn LoadingState(
+    #[prop(default = "Loading...")] message: &'static str,
+    #[prop(default = "py-8")] class: &'static str,
+) -> impl IntoView {
+    view! {
+        <div class=format!("flex flex-col items-center justify-center {class}")>
+            <span class="loading loading-spinner loading-lg text-primary"></span>
+            <p class="mt-4 text-base-content/60">{message}</p>
+        </div>
+    }
+}
+
+#[component]
+pub fn LoadError(
+    message: &'static str,
+    on_retry: Callback<()>,
+    #[prop(default = "py-8")] class: &'static str,
+) -> impl IntoView {
+    view! {
+        <div class=format!("flex flex-col items-center justify-center gap-3 text-center {class}")>
+            <p class="text-error">{message}</p>
+            <button class="btn btn-primary btn-sm" on:click=move |_| on_retry.run(())>
+                "Retry"
+            </button>
+        </div>
+    }
+}
+
+#[component]
+pub fn EmptyRow(
+    #[prop(into)] when: Signal<bool>,
+    message: &'static str,
+    #[prop(default = "100%")] colspan: &'static str,
+) -> impl IntoView {
+    view! {
+        <Show when=move || when.get()>
+            <tr>
+                <td colspan=colspan class="text-center text-sm opacity-60 italic py-4">
+                    {message}
+                </td>
+            </tr>
+        </Show>
+    }
+}

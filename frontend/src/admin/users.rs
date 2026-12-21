@@ -4,23 +4,24 @@ use common::admin::{
     ToggleUserContestFinalizationRequest, UpdateContestantRequest, UpdatePasswordsJsonlRequest,
 };
 use common::contest::Contest;
-use common::contestant::Contestant;
 use js_sys::Uint8Array;
 use leptos::either::Either;
 use leptos::prelude::*;
 use leptos::task::spawn_local_scoped;
 use leptos::{ev, html};
+use leptos_router::components::A;
 use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::JsFuture;
 use web_sys::HtmlInputElement;
 
 use crate::api_wrapper::{api_get, api_post};
 use crate::user::ExtUserContext;
-use crate::util::{Card, Icon};
+use crate::util::{Card, EmptyRow, Icon, LoadError, LoadingState};
 use crate::{show_error, show_success};
 
 #[component]
 pub fn AdminUsersPage() -> impl IntoView {
+    let user_context = expect_context::<ExtUserContext>();
     let users_resource = LocalResource::new(|| async {
         match api_get::<AdminUserOverviewResponse>("/api/admin/users/overview").await {
             Ok(data) => Some(data),
@@ -49,6 +50,7 @@ pub fn AdminUsersPage() -> impl IntoView {
             .await
             {
                 Ok(()) => {
+                    show_success!("Passwords updated.");
                     users_resource.refetch();
                     set_jsonl_content.set(String::new());
                 }
@@ -70,6 +72,7 @@ pub fn AdminUsersPage() -> impl IntoView {
             .await
             {
                 Ok(()) => {
+                    show_success!("Updated budget for all users.");
                     users_resource.refetch();
                 }
                 Err(e) => {
@@ -227,62 +230,107 @@ pub fn AdminUsersPage() -> impl IntoView {
                 </Card>
             </div>
 
-            <Card title="Users Overview">
-                <div class="overflow-x-auto">
-                    <table class="table w-full">
-                        <thead>
-                            <tr>
-                                <th class="w-16"></th>
-                                <th>"ID"</th>
-                                <th>"Username"</th>
-                                <th>"Password"</th>
-                                <th>"Budget"</th>
-                                <th>"Languages"</th>
-                                <For
-                                    each=move || {
-                                        users_resource
-                                            .get()
-                                            .flatten()
-                                            .map(|r| r.contests)
-                                            .unwrap_or_default()
-                                    }
-                                    key=|contest| contest.id
-                                    let(contest)
-                                >
-                                    <th class="min-w-32 text-center">{contest.name}</th>
-                                </For>
-                                <th class="w-28">"Actions"</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            <For
-                                each=move || {
-                                    users_resource
-                                        .get()
-                                        .flatten()
-                                        .map(|r| r.users)
-                                        .unwrap_or_default()
-                                }
-                                key=|u| u.user.id
-                                let(overview)
-                            >
-                                <UserRow
-                                    overview
-                                    contests=move || {
-                                        users_resource
-                                            .get()
-                                            .flatten()
-                                            .map(|r| r.contests)
-                                            .unwrap_or_default()
-                                    }
-                                    refetch=move || {
-                                        users_resource.refetch();
-                                    }
-                                />
-                            </For>
-                        </tbody>
-                    </table>
+            <Card header=view! {
+                <div class="flex flex-wrap justify-between items-center gap-2 mb-4">
+                    <h2 class="card-title">"Users Overview"</h2>
+                    <Show when=move || user_context.get_user().is_some()>
+                        <div class="flex items-center gap-2">
+                            <span class="text-sm opacity-70">"Impersonating:"</span>
+                            <code class="bg-base-200 px-2 py-0.5 rounded text-sm">
+                                {move || {
+                                    user_context.get_user().map(|u| u.username).unwrap_or_default()
+                                }}
+                            </code>
+                            <A href="/" attr:class="btn btn-outline btn-xs">
+                                "Open Home"
+                            </A>
+                        </div>
+                    </Show>
                 </div>
+            }
+                .into_any()>
+                {move || match users_resource.get() {
+                    None => view! { <LoadingState message="Loading users..." /> }.into_any(),
+                    Some(None) => {
+                        view! {
+                            <LoadError
+                                message="Failed to load users."
+                                on_retry=Callback::new(move |_| users_resource.refetch())
+                            />
+                        }
+                            .into_any()
+                    }
+                    Some(Some(_)) => {
+                        view! {
+                            <div class="overflow-x-auto">
+                                <table class="table w-full">
+                                    <thead>
+                                        <tr>
+                                            <th class="w-16"></th>
+                                            <th>"ID"</th>
+                                            <th>"Username"</th>
+                                            <th>"Password"</th>
+                                            <th>"Budget"</th>
+                                            <th>"Languages"</th>
+                                            <For
+                                                each=move || {
+                                                    users_resource
+                                                        .get()
+                                                        .flatten()
+                                                        .map(|r| r.contests)
+                                                        .unwrap_or_default()
+                                                }
+                                                key=|contest| contest.id
+                                                let(contest)
+                                            >
+                                                <th class="min-w-32 text-center">{contest.name}</th>
+                                            </For>
+                                            <th class="w-28">"Actions"</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        <For
+                                            each=move || {
+                                                users_resource
+                                                    .get()
+                                                    .flatten()
+                                                    .map(|r| r.users)
+                                                    .unwrap_or_default()
+                                            }
+                                            key=|u| u.user.id
+                                            let(overview)
+                                        >
+                                            <UserRow
+                                                user_id=overview.user.id
+                                                users_resource
+                                                contests=move || {
+                                                    users_resource
+                                                        .get()
+                                                        .flatten()
+                                                        .map(|r| r.contests)
+                                                        .unwrap_or_default()
+                                                }
+                                                refetch=move || {
+                                                    users_resource.refetch();
+                                                }
+                                            />
+                                        </For>
+                                        <EmptyRow
+                                            when=move || {
+                                                users_resource
+                                                    .get()
+                                                    .flatten()
+                                                    .is_none_or(|r| r.users.is_empty())
+                                            }
+                                            message="No users found."
+                                        />
+                                    </tbody>
+                                </table>
+                            </div>
+                        }
+                            .into_any()
+                    }
+                }}
             </Card>
         </div>
     }
@@ -290,23 +338,32 @@ pub fn AdminUsersPage() -> impl IntoView {
 
 #[component]
 fn UserRow(
-    overview: AdminUserOverview,
+    user_id: i64,
+    users_resource: LocalResource<Option<AdminUserOverviewResponse>>,
     contests: impl Fn() -> Vec<Contest> + Copy + Send + 'static,
     refetch: impl Fn() + Copy + Send + 'static,
 ) -> impl IntoView {
     let user_context = expect_context::<ExtUserContext>();
-    let (overview, _) = signal(overview);
+    let overview = Memo::new(move |_| {
+        users_resource
+            .get()
+            .flatten()
+            .and_then(|r| r.users.into_iter().find(|u| u.user.id == user_id))
+            .unwrap_or_default()
+    });
     let (new_lang_code, set_new_lang_code) = signal(String::new());
     let (new_budget_val, set_new_budget_val) = signal(format!(
         "{:.2}",
         (overview.get_untracked().user.automatic_translation_budget as f64) / 1e9
     ));
+    Effect::new(move |_| {
+        let budget = overview.get().user.automatic_translation_budget as f64;
+        set_new_budget_val.set(format!("{:.2}", budget / 1e9));
+    });
     let (expanded, set_expanded) = signal(false);
-    let contest_status_overrides = RwSignal::new(std::collections::HashMap::<i64, bool>::new());
     let contest_status_loading = RwSignal::new(None::<i64>);
 
     let set_budget = move |_| {
-        let user_id = overview.get_untracked().user.id;
         let budget_usd: f64 = new_budget_val.get().parse().unwrap_or(0.0);
         let new_budget = (budget_usd * 1e9) as i64;
         spawn_local_scoped(async move {
@@ -320,6 +377,7 @@ fn UserRow(
             .await
             {
                 Ok(()) => {
+                    show_success!("Budget updated.");
                     refetch();
                 }
                 Err(e) => {
@@ -330,7 +388,6 @@ fn UserRow(
     };
 
     let add_language = move |_| {
-        let user_id = overview.get_untracked().user.id;
         let code = new_lang_code.get();
         if code.is_empty() {
             return;
@@ -346,6 +403,7 @@ fn UserRow(
             .await
             {
                 Ok(()) => {
+                    show_success!("Language added.");
                     refetch();
                     set_new_lang_code.set(String::new());
                 }
@@ -368,7 +426,6 @@ fn UserRow(
     });
 
     let impersonate_user = move |_| {
-        let user_id = overview.get_untracked().user.id;
         spawn_local_scoped(async move {
             match api_post(
                 "/api/admin/users/impersonate",
@@ -388,7 +445,6 @@ fn UserRow(
     };
 
     let toggle_finalized = move |contest_id: i64, finalized: bool| {
-        let user_id = overview.get_untracked().user.id;
         contest_status_loading.set(Some(contest_id));
         spawn_local_scoped(async move {
             match api_post(
@@ -402,9 +458,6 @@ fn UserRow(
             .await
             {
                 Ok(()) => {
-                    contest_status_overrides.update(|overrides| {
-                        overrides.insert(contest_id, finalized);
-                    });
                     show_success!("Contest status updated.");
                     refetch();
                 }
@@ -421,6 +474,9 @@ fn UserRow(
             <td>
                 <button
                     class="btn btn-ghost btn-xs"
+                    aria-label=move || {
+                        if expanded.get() { "Collapse contestants" } else { "Expand contestants" }
+                    }
                     on:click=move |_| set_expanded.update(|e| *e = !*e)
                 >
                     {move || {
@@ -432,9 +488,9 @@ fn UserRow(
                     }}
                 </button>
             </td>
-            <td>{move || overview.get().user.id}</td>
-            <td class="font-mono text-xs">{move || overview.get().user.username.clone()}</td>
-            <td class="font-mono text-xs">{move || overview.get().user.password.clone()}</td>
+            <td>{user_id}</td>
+            <td class="font-mono text-xs">{move || overview.get().user.username}</td>
+            <td class="font-mono text-xs">{move || overview.get().user.password}</td>
             <td>
                 <div class="flex flex-col gap-1">
                     <div class="text-[10px] flex justify-between">
@@ -458,7 +514,7 @@ fn UserRow(
             </td>
             <td>
                 <div class="flex flex-wrap gap-1 max-w-xs">
-                    <For each=move || overview.get().languages.clone() key=|l| l.id let(l)>
+                    <For each=move || overview.get().languages key=|l| l.id let(l)>
                         <div class="badge badge-outline badge-sm">{l.code}</div>
                     </For>
                 </div>
@@ -470,7 +526,12 @@ fn UserRow(
                         on:input=move |ev| set_new_lang_code.set(event_target_value(&ev))
                         prop:value=new_lang_code
                     />
-                    <button class="btn btn-sm btn-ghost" on:click=add_language>
+                    <button
+                        class="btn btn-sm btn-ghost"
+                        aria-label="Add language"
+                        title="Add language"
+                        on:click=add_language
+                    >
                         <Icon icon=icondata::AiPlusOutlined />
                     </button>
                 </div>
@@ -478,16 +539,10 @@ fn UserRow(
             <For each=move || contests() key=|contest| contest.id let(contest)>
                 {
                     let status = Signal::derive(move || {
-                        contest_status_overrides
+                        contest_statuses
                             .get()
                             .get(&contest.id)
-                            .copied()
-                            .or_else(|| {
-                                contest_statuses
-                                    .get()
-                                    .get(&contest.id)
-                                    .map(|status| status.finalized_translations)
-                            })
+                            .map(|status| status.finalized_translations)
                     });
                     let is_loading = Signal::derive(move || {
                         contest_status_loading.get() == Some(contest.id)
@@ -551,27 +606,20 @@ fn UserRow(
                                             </thead>
                                             <tbody>
                                                 <For
-                                                    each=move || overview.get().contestants.clone()
+                                                    each=move || overview.get().contestants
                                                     key=|c| c.id
                                                     let(c)
                                                 >
-                                                    <ContestantRow contestant=c refetch=refetch />
+                                                    <ContestantRow contestant_id=c.id overview refetch />
                                                 </For>
+                                                <EmptyRow
+                                                    when=move || overview.get().contestants.is_empty()
+                                                    message="No contestants found for this user."
+                                                    colspan="4"
+                                                />
                                             </tbody>
                                         </table>
                                     </div>
-                                    {move || {
-                                        if overview.get().contestants.is_empty() {
-                                            view! {
-                                                <p class="text-xs opacity-50 italic px-4">
-                                                    "No contestants found for this user."
-                                                </p>
-                                            }
-                                                .into_any()
-                                        } else {
-                                            ().into_any()
-                                        }
-                                    }}
                                 </div>
                             </td>
                         </tr>
@@ -586,18 +634,35 @@ fn UserRow(
 
 #[component]
 fn ContestantRow(
-    contestant: Contestant,
+    contestant_id: i64,
+    overview: Memo<AdminUserOverview>,
     refetch: impl Fn() + Copy + Send + 'static,
 ) -> impl IntoView {
-    let (code, set_code) = signal(contestant.code.clone());
-    let (name, set_name) = signal(contestant.name.clone());
-    let (online, set_online) = signal(contestant.online_bit);
+    let contestant = Memo::new(move |_| {
+        overview
+            .get()
+            .contestants
+            .into_iter()
+            .find(|c| c.id == contestant_id)
+    });
+    let initial = contestant.get_untracked();
+    let (code, set_code) = signal(initial.as_ref().map(|c| c.code.clone()).unwrap_or_default());
+    let (name, set_name) = signal(initial.as_ref().map(|c| c.name.clone()).unwrap_or_default());
+    let (online, set_online) = signal(initial.as_ref().is_some_and(|c| c.online_bit));
+
+    Effect::new(move |_| {
+        if let Some(c) = contestant.get() {
+            set_code.set(c.code);
+            set_name.set(c.name);
+            set_online.set(c.online_bit);
+        }
+    });
 
     let (loading, set_loading) = signal(false);
 
     let do_update = move |_| {
         let payload = UpdateContestantRequest {
-            id: contestant.id,
+            id: contestant_id,
             code: code.get(),
             name: name.get(),
             online_bit: online.get(),
@@ -606,6 +671,7 @@ fn ContestantRow(
         spawn_local_scoped(async move {
             match api_post("/api/admin/contestant/update", &payload).await {
                 Ok(()) => {
+                    show_success!("Contestant updated.");
                     refetch();
                 }
                 Err(e) => {

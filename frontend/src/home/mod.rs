@@ -1,7 +1,6 @@
 use common::contest::ContestWithTasksAndStatus;
 use common::contestant::Contestant;
 use common::language::Language;
-use leptos::either::Either;
 use leptos::prelude::*;
 
 use crate::api_wrapper::{api_get, api_post};
@@ -11,6 +10,7 @@ use crate::home::languages::LanguagesTable;
 use crate::home::translations::Translations;
 use crate::show_error;
 use crate::user::ExtUserContext;
+use crate::util::{LoadError, LoadingState};
 
 mod contestants;
 mod languages;
@@ -49,19 +49,15 @@ pub fn HomePage() -> impl IntoView {
     });
 
     let user_context = expect_context::<ExtUserContext>();
-    let user = user_context.get_user_untracked();
-    let user_id = user.id;
+    let user_id = move || user_context.get_user().map(|u| u.id).unwrap_or_default();
 
     provide_context(contestants);
     provide_context(all_langs);
     provide_context(contests);
 
-    move || match (
-        contestants.get().flatten(),
-        all_langs.get().flatten(),
-        contests.get().flatten(),
-    ) {
-        (Some(contestants), Some(all_langs), Some(contests)) => {
+    move || match (contestants.get(), all_langs.get(), contests.get()) {
+        (Some(Some(contestants)), Some(Some(all_langs)), Some(Some(contests))) => {
+            let user_id = user_id();
             let avail_langs = all_langs
                 .iter()
                 .filter(|lang| lang.public || lang.user_id == user_id)
@@ -72,7 +68,7 @@ pub fn HomePage() -> impl IntoView {
                 .filter(|lang| lang.user_id == user_id)
                 .cloned()
                 .collect::<Vec<_>>();
-            Either::Left(view! {
+            view! {
                 <div class="container mx-auto max-w-7xl p-4 flex flex-col gap-8">
                     <Header title=Signal::derive(|| "Translation System".to_string()) />
                     <div class="grid grid-cols-1 lg:grid-cols-3 gap-6 items-start">
@@ -85,13 +81,21 @@ pub fn HomePage() -> impl IntoView {
                     </div>
                     <Translations contests all_langs contestants />
                 </div>
-            })
+            }
+            .into_any()
         }
-        _ => Either::Right(view! {
-            <div class="flex justify-center items-center h-screen">
-                <span class="loading loading-spinner loading-lg"></span>
-                <span class="ml-2">"Loading..."</span>
-            </div>
-        }),
+        (Some(None), _, _) | (_, Some(None), _) | (_, _, Some(None)) => view! {
+            <LoadError
+                message="Failed to load translation data."
+                class="min-h-screen p-4"
+                on_retry=Callback::new(move |_| {
+                    contestants.refetch();
+                    all_langs.refetch();
+                    contests.refetch();
+                })
+            />
+        }
+        .into_any(),
+        _ => view! { <LoadingState class="h-screen" /> }.into_any(),
     }
 }

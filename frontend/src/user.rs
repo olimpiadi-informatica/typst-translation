@@ -15,15 +15,12 @@ pub struct ExtUserContext {
 }
 
 impl ExtUserContext {
-    pub fn get_ext_user_untracked(&self) -> ExtUser {
-        self.resource
-            .get_untracked()
-            .flatten()
-            .expect("User resource should be loaded")
+    pub fn get_ext_user(&self) -> Option<ExtUser> {
+        self.resource.get().flatten()
     }
 
-    pub fn get_user_untracked(&self) -> User {
-        self.get_ext_user_untracked().user.unwrap_or_default()
+    pub fn get_user(&self) -> Option<User> {
+        self.get_ext_user().and_then(|u| u.user)
     }
 
     pub fn refetch(&self) {
