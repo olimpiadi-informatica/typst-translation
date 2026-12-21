@@ -309,29 +309,30 @@ pub fn AdminEditTaskPage() -> impl IntoView {
                     </A>
                 }
                     .into_any()
-            >
-                <div class="flex items-center gap-4">
-                    <div class="flex items-center gap-2 mr-2">
-                        {move || {
-                            if !is_modified.get() {
-                                view! {
-                                    <div class="flex items-center gap-1 text-success">
-                                        <Icon icon=icondata::MdiContentSaveCheckOutline />
-                                        <span class="text-sm font-medium">"Saved"</span>
-                                    </div>
-                                }
-                            } else {
-                                view! {
-                                    <div class="flex items-center gap-1 text-warning">
-                                        <Icon icon=icondata::FiLoader />
-                                        <span class="text-sm font-medium">"Unsaved changes"</span>
-                                    </div>
-                                }
+            />
+            <div class="shrink-0 bg-base-200/70 border-b border-base-300 px-4 py-2 flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+                <div class="flex items-center gap-2 whitespace-nowrap">
+                    {move || {
+                        if !is_modified.get() {
+                            view! {
+                                <div class="flex items-center gap-1 text-success">
+                                    <Icon icon=icondata::MdiContentSaveCheckOutline />
+                                    <span class="text-sm font-medium">"Saved"</span>
+                                </div>
                             }
-                        }}
-                    </div>
+                        } else {
+                            view! {
+                                <div class="flex items-center gap-1 text-warning">
+                                    <Icon icon=icondata::FiLoader />
+                                    <span class="text-sm font-medium">"Unsaved changes"</span>
+                                </div>
+                            }
+                        }
+                    }}
+                </div>
+                <div class="flex flex-wrap items-center gap-2 min-w-0">
                     <select
-                        class="select select-bordered select-sm"
+                        class="select select-bordered select-sm w-auto max-w-full"
                         on:change=move |ev| {
                             selected_file.set(event_target_value(&ev));
                         }
@@ -365,14 +366,14 @@ pub fn AdminEditTaskPage() -> impl IntoView {
                         </For>
                     </select>
                     <button
-                        class="btn btn-primary btn-sm"
+                        class="btn btn-primary btn-sm shrink-0"
                         on:click=move |_| do_save()
                         disabled=move || !is_modified.get()
                     >
                         "Save All"
                     </button>
                 </div>
-            </Header>
+            </div>
             <SplitEditorLayout
                 contents=current_content
                 readonly=Memo::new(|_| false)

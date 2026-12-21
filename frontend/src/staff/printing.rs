@@ -31,7 +31,7 @@ pub fn PrintingPage() -> impl IntoView {
     provide_context(all);
 
     view! {
-        <div class="container mx-auto max-w-4xl p-4">
+        <div class="container mx-auto max-w-6xl p-2 sm:p-4">
             {move || match all.get().flatten() {
                 Some(all) => {
                     Either::Left(

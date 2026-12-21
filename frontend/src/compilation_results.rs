@@ -101,7 +101,7 @@ pub fn CompilationResults(
         <div class=move || {
             format!("flex flex-col bg-base-200 {}", class.as_ref().cloned().unwrap_or_default())
         }>
-            <div class="flex justify-between items-center p-2 bg-base-100 border-b border-base-300">
+            <div class="flex flex-wrap justify-between items-center gap-2 p-2 bg-base-100 border-b border-base-300">
                 <div class="tabs tabs-box">
                     <button
                         class="tab"
@@ -146,7 +146,7 @@ pub fn CompilationResults(
                         let(idx)
                     >
                         <div
-                            class="page-svg-container bg-white mb-4 mx-auto max-w-full"
+                            class="page-svg-container bg-white shadow-sm mb-4 mx-auto w-full max-w-4xl"
                             inner_html=move || {
                                 results
                                     .read()

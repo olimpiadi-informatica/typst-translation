@@ -125,21 +125,21 @@ pub fn AdminUsersPage() -> impl IntoView {
 
     view! {
         <div class="flex flex-col gap-8">
-            <div class="grid grid-cols-1 md:grid-cols-3 gap-8">
+            <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
                 <Card title="Update Passwords (JSONL)">
                     <div class="flex flex-col gap-4">
                         <p class="text-sm opacity-70">
                             "Format: {\"username\": \"...\", \"password\": \"...\"}"
                         </p>
                         <div class="flex gap-4 items-center">
-                            <div class="join">
+                            <div class="join w-full">
                                 <input
                                     type="file"
-                                    class="file-input file-input-bordered w-full max-w-xs join-item"
+                                    class="file-input file-input-bordered min-w-0 flex-1 join-item"
                                     on:change=on_file_change
                                 />
                                 <button
-                                    class="btn btn-primary join-item"
+                                    class="btn btn-primary join-item shrink-0"
                                     disabled=move || jsonl_content.get().is_empty()
                                     on:click=do_update_passwords
                                 >
@@ -171,15 +171,15 @@ pub fn AdminUsersPage() -> impl IntoView {
                             </ul>
                         </div>
                         <div class="flex gap-4 items-center">
-                            <div class="join">
+                            <div class="join w-full">
                                 <input
                                     type="file"
-                                    class="file-input file-input-bordered w-full join-item"
+                                    class="file-input file-input-bordered min-w-0 flex-1 join-item"
                                     accept=".jsonl"
                                     node_ref=bulk_import_input_ref
                                 />
                                 <button
-                                    class="btn btn-primary join-item"
+                                    class="btn btn-primary join-item shrink-0"
                                     on:click=move |_| do_bulk_import()
                                     disabled=bulk_import_loading
                                 >
@@ -205,17 +205,20 @@ pub fn AdminUsersPage() -> impl IntoView {
                             "Set the translation budget for ALL users."
                         </p>
                         <div class="flex gap-4 items-center">
-                            <div class="join">
-                                <span class="join-item btn btn-disabled">"$"</span>
+                            <div class="join w-full max-w-xs">
+                                <span class="join-item btn btn-disabled shrink-0">"$"</span>
                                 <input
                                     type="text"
-                                    class="input input-bordered join-item w-32"
+                                    class="input input-bordered join-item min-w-0 flex-1"
                                     on:input=move |ev| {
                                         set_all_budgets_val.set(event_target_value(&ev))
                                     }
                                     prop:value=all_budgets_val
                                 />
-                                <button class="btn btn-primary join-item" on:click=set_all_budgets>
+                                <button
+                                    class="btn btn-primary join-item shrink-0"
+                                    on:click=set_all_budgets
+                                >
                                     "Set"
                                 </button>
                             </div>

@@ -112,7 +112,7 @@ fn ContestantLangSelect(
 
     view! {
         <select
-            class="select select-bordered select-xs w-full max-w-xs"
+            class="select select-bordered select-xs w-full min-w-36 max-w-xs"
             on:change=move |ev| {
                 set_value.set(event_target_value(&ev));
             }

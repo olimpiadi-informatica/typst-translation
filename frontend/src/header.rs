@@ -2,57 +2,19 @@ use leptos::prelude::*;
 use leptos::task::spawn_local_scoped;
 use leptos_router::hooks::use_navigate;
 use leptos_use::ColorMode;
-use strum::VariantArray;
 
 use crate::api_wrapper::api_post;
-use crate::editor::KeyboardMode;
 use crate::user::ExtUserContext;
 use crate::util::Icon;
 use crate::{show_error, show_success};
-
-type SignalPair<T> = (Signal<T>, WriteSignal<T>);
-
-fn select_kb_mode_str(kb_mode: KeyboardMode) -> &'static str {
-    match kb_mode {
-        KeyboardMode::Vim => "Vim mode",
-        KeyboardMode::Emacs => "Emacs mode",
-        KeyboardMode::Standard => "Standard mode",
-    }
-}
-
-fn kb_mode_from_str(s: &str) -> KeyboardMode {
-    KeyboardMode::VARIANTS
-        .iter()
-        .copied()
-        .find(|x| select_kb_mode_str(*x) == s)
-        .unwrap()
-}
 
 #[component]
 pub fn Header(
     #[prop(optional, into)] left_action: Option<AnyView>,
     #[prop(optional, into)] title: Option<Signal<String>>,
     #[prop(optional)] tabs: Option<AnyView>,
-    #[prop(optional)] kb_mode: Option<SignalPair<KeyboardMode>>,
     #[prop(optional)] children: Option<Children>,
 ) -> impl IntoView {
-    let kb_mode_view = kb_mode.map(|(kb_mode, set_kb_mode)| {
-        view! {
-            <select
-                class="select select-bordered select-sm"
-                on:change=move |ev| {
-                    set_kb_mode.set(kb_mode_from_str(&event_target_value(&ev)));
-                }
-            >
-                <For each=move || KeyboardMode::VARIANTS key=|x| *x let(v)>
-                    <option selected=move || {
-                        kb_mode.get() == *v
-                    }>{move || select_kb_mode_str(*v)}</option>
-                </For>
-            </select>
-        }
-    });
-
     let owner = Owner::current().unwrap();
     let do_logout = move |_| {
         owner.with(move || {
@@ -87,20 +49,27 @@ pub fn Header(
     };
 
     view! {
-        <div class="navbar bg-base-100 shadow-sm px-4 min-h-16 flex justify-between items-center">
-            <div class="navbar-start flex items-center gap-2">
+        <header class="shrink-0 bg-base-100 border-b border-base-300 shadow-sm px-4 py-2 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 min-h-16">
+            <div class="flex items-center gap-2 min-w-0">
                 {left_action}
                 {move || {
                     title
                         .get()
                         .map(|title| {
-                            view! { <h1 class="text-xl font-bold">{title}</h1> }
+                            view! { <h1 class="text-lg sm:text-xl font-bold truncate">{title}</h1> }
                         })
-                }} {kb_mode_view}
+                }}
             </div>
-            <div class="navbar-center flex overflow-x-auto">{tabs}</div>
-            <div class="navbar-end flex items-center gap-4">
-                {children.map(|c| c())} <div class="flex items-center gap-2">
+            {tabs
+                .map(|tabs| {
+                    view! {
+                        <div class="order-3 w-full flex justify-center overflow-x-auto sm:order-2 sm:w-auto">
+                            {tabs}
+                        </div>
+                    }
+                })}
+            <div class="order-2 sm:order-3 flex flex-wrap items-center gap-2 sm:gap-3 ml-auto sm:ml-0">
+                {children.map(|c| c())} <div class="flex items-center gap-2 shrink-0">
                     <button
                         type="button"
                         class="btn btn-ghost btn-sm btn-square"
@@ -117,8 +86,8 @@ pub fn Header(
                         }) />
                     </button>
                     <Show when=move || user_context.get_ext_user_untracked().user.is_some()>
-                        <p class="text-sm">"User: "</p>
-                        <code class="bg-base-200 px-2 py-1 rounded">
+                        <span class="text-sm hidden sm:inline">"User:"</span>
+                        <code class="bg-base-200 px-2 py-1 rounded text-sm">
                             {move || user_context.get_user_untracked().username}
                         </code>
                     </Show>
@@ -127,6 +96,6 @@ pub fn Header(
                     </button>
                 </div>
             </div>
-        </div>
+        </header>
     }
 }

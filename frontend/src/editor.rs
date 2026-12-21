@@ -1,6 +1,7 @@
 use leptos::prelude::*;
 use leptos_use::ColorMode;
 use serde::{Deserialize, Serialize};
+use strum::VariantArray;
 use wasm_bindgen::prelude::*;
 use web_sys::js_sys::Function;
 
@@ -55,6 +56,44 @@ pub enum KeyboardMode {
     Standard,
     Vim,
     Emacs,
+}
+
+fn select_kb_mode_str(kb_mode: KeyboardMode) -> &'static str {
+    match kb_mode {
+        KeyboardMode::Vim => "Vim mode",
+        KeyboardMode::Emacs => "Emacs mode",
+        KeyboardMode::Standard => "Standard mode",
+    }
+}
+
+fn kb_mode_from_str(s: &str) -> KeyboardMode {
+    KeyboardMode::VARIANTS
+        .iter()
+        .copied()
+        .find(|x| select_kb_mode_str(*x) == s)
+        .unwrap()
+}
+
+#[component]
+pub fn KeyboardModeSelect(
+    kb_mode: Signal<KeyboardMode>,
+    set_kb_mode: WriteSignal<KeyboardMode>,
+) -> impl IntoView {
+    view! {
+        <select
+            class="select select-bordered select-sm w-auto"
+            aria-label="Keyboard mode"
+            on:change=move |ev| {
+                set_kb_mode.set(kb_mode_from_str(&event_target_value(&ev)));
+            }
+        >
+            <For each=move || KeyboardMode::VARIANTS key=|x| *x let(v)>
+                <option selected=move || {
+                    kb_mode.get() == *v
+                }>{move || select_kb_mode_str(*v)}</option>
+            </For>
+        </select>
+    }
 }
 
 #[component]

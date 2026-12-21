@@ -161,11 +161,13 @@ pub fn AdminTasksPage() -> impl IntoView {
                                         </label>
 
                                         <fieldset class="fieldset w-full">
-                                            <legend class="fieldset-legend">
-                                                "Task ZIP files ("
-                                                <code class="text-primary">
-                                                    "task-maker-tools export-booklet"
-                                                </code> ")"
+                                            <legend class="fieldset-legend whitespace-normal break-words">
+                                                <span>
+                                                    "Task ZIP files ("
+                                                    <code class="text-primary break-all sm:break-normal">
+                                                        "task-maker-tools export-booklet"
+                                                    </code> ")"
+                                                </span>
                                             </legend>
                                             <input
                                                 type="file"
