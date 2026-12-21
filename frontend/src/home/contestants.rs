@@ -30,7 +30,7 @@ pub fn ContestantsTable(contestants: Vec<Contestant>, avail_langs: Vec<Language>
                             {
                                 let avail_langs = avail_langs.clone();
                                 view! {
-                                    <tr>
+                                    <tr class=("bg-warning/10", !contestant.language_decided)>
                                         <td>{contestant.code.clone()}</td>
                                         <td>{contestant.name.clone()}</td>
                                         <td>{if contestant.online_bit { "Yes" } else { "No" }}</td>
@@ -113,13 +113,19 @@ fn ContestantLangSelect(
     view! {
         <select
             class="select select-bordered select-xs w-full min-w-36 max-w-xs"
+            class:select-warning=move || !original.get().0
+            aria-label="Contestant language"
             on:change=move |ev| {
                 set_value.set(event_target_value(&ev));
             }
         >
             {move || {
                 if !original.get().0 {
-                    view! { <option value="__undecided__" selected=true hidden></option> }
+                    view! {
+                        <option value="__undecided__" selected=true disabled>
+                            "Select a language..."
+                        </option>
+                    }
                         .into_any()
                 } else {
                     ().into_any()

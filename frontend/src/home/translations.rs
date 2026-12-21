@@ -2,12 +2,13 @@ use common::contest::ContestWithTasksAndStatus;
 use common::contestant::Contestant;
 use common::language::Language;
 use common::task::Task;
+use leptos::portal::Portal;
 use leptos::prelude::*;
 use leptos::task::spawn_local_scoped;
 use leptos_router::components::A;
 
 use crate::api_wrapper::api_post;
-use crate::util::{Card, EmptyRow};
+use crate::util::{Card, EmptyRow, Icon};
 use crate::{show_error, show_success};
 
 #[component]
@@ -111,47 +112,30 @@ fn Contest(
         }
     };
 
+    let finalize_blocker = if !undecided_contestants.is_empty() {
+        Some(format!(
+            "Cannot finalize: choose a language for contestants: {}",
+            undecided_contestants.join(", ")
+        ))
+    } else if !missing_translations.is_empty() {
+        Some(format!(
+            "Cannot finalize: missing translations for {}",
+            missing_translations.join(", ")
+        ))
+    } else {
+        None
+    };
+    let has_blocker = finalize_blocker.is_some();
+
     let finalize_view = move || {
-        if finalized.get() {
-            view! {
-                <button class="btn btn-primary btn-sm" disabled=true>
-                    "Finalized"
-                </button>
-            }
-            .into_any()
-        } else if !undecided_contestants.is_empty() {
-            let msg = format!(
-                "Cannot finalize: some contestants still need a language decision: {}",
-                undecided_contestants.join(", ")
-            );
-            view! {
-                <div class="tooltip tooltip-left" data-tip=msg>
-                    <button class="btn btn-primary btn-sm" disabled=true>
-                        "Finalize"
-                    </button>
-                </div>
-            }
-            .into_any()
-        } else if !missing_translations.is_empty() {
-            let msg = format!(
-                "Cannot finalize: missing translations for: {}",
-                missing_translations.join(", ")
-            );
-            view! {
-                <div class="tooltip tooltip-left" data-tip=msg>
-                    <button class="btn btn-primary btn-sm" disabled=true>
-                        "Finalize"
-                    </button>
-                </div>
-            }
-            .into_any()
-        } else {
-            view! {
-                <button class="btn btn-primary btn-sm" on:click=open_dialog>
-                    "Finalize"
-                </button>
-            }
-            .into_any()
+        view! {
+            <button
+                class="btn btn-primary btn-sm"
+                disabled=move || finalized.get() || has_blocker
+                on:click=open_dialog
+            >
+                {move || if finalized.get() { "Finalized" } else { "Finalize" }}
+            </button>
         }
     };
 
@@ -198,6 +182,19 @@ fn Contest(
                 .into_any()
             class="mt-8"
         >
+            {move || {
+                (!finalized.get())
+                    .then(|| finalize_blocker.clone())
+                    .flatten()
+                    .map(|msg| {
+                        view! {
+                            <div class="alert alert-warning text-sm mb-4">
+                                <Icon icon=icondata::IoWarning />
+                                <span>{msg}</span>
+                            </div>
+                        }
+                    })
+            }}
             <div class="overflow-x-auto">
                 <table class="table table-zebra w-full">
                     <thead>
@@ -219,25 +216,29 @@ fn Contest(
                 </table>
             </div>
 
-            <dialog node_ref=dialog_ref class="modal">
-                <div class="modal-box">
-                    <h3 class="font-bold text-lg">"Finalize contest " {contest.name} "?"</h3>
-                    <p class="py-4">
-                        "Once the contest is finalized you will not be able to edit the statements anymore."
-                    </p>
-                    <div class="modal-action">
-                        <button class="btn btn-primary" on:click=move |_| do_finalize()>
-                            "Confirm"
-                        </button>
-                        <button class="btn" on:click=close_dialog>
-                            "Cancel"
-                        </button>
+            <Portal>
+                <dialog node_ref=dialog_ref class="modal">
+                    <div class="modal-box">
+                        <h3 class="font-bold text-lg">
+                            "Finalize contest " {contest.name.clone()} "?"
+                        </h3>
+                        <p class="py-4">
+                            "Once the contest is finalized you will not be able to edit the statements anymore."
+                        </p>
+                        <div class="modal-action">
+                            <button class="btn btn-primary" on:click=move |_| do_finalize()>
+                                "Confirm"
+                            </button>
+                            <button class="btn" on:click=close_dialog>
+                                "Cancel"
+                            </button>
+                        </div>
                     </div>
-                </div>
-                <form method="dialog" class="modal-backdrop">
-                    <button>"close"</button>
-                </form>
-            </dialog>
+                    <form method="dialog" class="modal-backdrop">
+                        <button>"close"</button>
+                    </form>
+                </dialog>
+            </Portal>
         </Card>
     }
 }
