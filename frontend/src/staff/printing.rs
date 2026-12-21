@@ -433,7 +433,7 @@ pub fn Contest(contest_id: i64) -> impl IntoView {
                 {move || contest.get().map(|c| c.name).unwrap_or_default()}
             </h2>
 
-            <div class="card bg-base-100 shadow-md">
+            <div class="card bg-base-100 border border-base-300">
                 <div class="card-body">
                     <div class="flex justify-between items-center gap-4">
                         <h3 class="card-title text-xl">"Task en_ISC"</h3>
@@ -475,7 +475,7 @@ pub fn Contest(contest_id: i64) -> impl IntoView {
                 </div>
             </div>
 
-            <div class="card bg-base-200 shadow-xl border-l-4 border-accent">
+            <div class="card bg-base-200 border border-base-300 border-l-4 border-l-accent">
                 <div class="card-body">
                     <h3 class="card-title text-2xl flex items-center gap-2">
                         <Icon icon=icondata::BsPrinterFill />
@@ -536,7 +536,7 @@ pub fn Contest(contest_id: i64) -> impl IntoView {
                 </div>
             </div>
 
-            <div class="card bg-base-100 shadow-xl">
+            <div class="card bg-base-100 border border-base-300">
                 <div class="card-body p-0 overflow-x-auto">
                     <table class="table table-zebra w-full">
                         <thead>
@@ -588,7 +588,7 @@ pub fn Contest(contest_id: i64) -> impl IntoView {
                 key=|(lang, _contestants)| lang.id
                 let((lang, contestants))
             >
-                <div class="card bg-base-100 shadow-md">
+                <div class="card bg-base-100 border border-base-300">
                     <div class="card-body">
                         <div class="flex justify-between items-center mb-4">
                             <h3 class="card-title text-xl">{lang.code.clone()}</h3>

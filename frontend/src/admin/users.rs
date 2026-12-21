@@ -206,7 +206,7 @@ pub fn AdminUsersPage() -> impl IntoView {
                         </p>
                         <div class="flex gap-4 items-center">
                             <div class="join">
-                                <span class="join-item btn btn-disabled no-animation">"$"</span>
+                                <span class="join-item btn btn-disabled">"$"</span>
                                 <input
                                     type="text"
                                     class="input input-bordered join-item w-32"

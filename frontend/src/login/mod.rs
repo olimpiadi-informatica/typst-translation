@@ -11,7 +11,8 @@ use crate::{show_error, show_success};
 pub fn PasswordLoginPage(
     title: &'static str,
     endpoint: &'static str,
-    theme: &'static str,
+    card_class: &'static str,
+    button_class: &'static str,
 ) -> impl IntoView {
     let password = RwSignal::new("".to_string());
 
@@ -34,16 +35,14 @@ pub fn PasswordLoginPage(
     };
 
     view! {
-        <div class="flex items-center justify-center h-screen bg-base-200">
-            <Card title=title class=format!("w-96 !shadow-xl border-t-4 border-{}", theme)>
+        <div class="flex items-center justify-center min-h-screen bg-base-200 p-4">
+            <Card title=title class=card_class>
                 <form on:submit=move |ev| {
                     ev.prevent_default();
                     do_login()
                 }>
-                    <div class="form-control w-full">
-                        <label class="label">
-                            <span class="label-text">"Password"</span>
-                        </label>
+                    <fieldset class="fieldset w-full">
+                        <legend class="fieldset-legend">"Password"</legend>
                         <input
                             type="password"
                             placeholder=format!("{} Password", title)
@@ -53,9 +52,9 @@ pub fn PasswordLoginPage(
                             prop:value=password
                             required
                         />
-                    </div>
+                    </fieldset>
                     <div class="card-actions justify-end mt-6">
-                        <button type="submit" class=format!("btn btn-{} w-full", theme)>
+                        <button type="submit" class=button_class>
                             "Login"
                         </button>
                     </div>
@@ -92,16 +91,14 @@ pub fn UserLoginPage() -> impl IntoView {
     };
 
     view! {
-        <div class="flex items-center justify-center h-screen bg-base-200">
-            <Card title="Login" class="w-96 !shadow-xl">
+        <div class="flex items-center justify-center min-h-screen bg-base-200 p-4">
+            <Card title="Login" class="w-full max-w-sm !shadow-xl">
                 <form on:submit=move |ev| {
                     ev.prevent_default();
                     do_login()
                 }>
-                    <div class="form-control w-full">
-                        <label class="label">
-                            <span class="label-text">"Username"</span>
-                        </label>
+                    <fieldset class="fieldset w-full">
+                        <legend class="fieldset-legend">"Username"</legend>
                         <input
                             type="text"
                             placeholder="Username"
@@ -111,11 +108,9 @@ pub fn UserLoginPage() -> impl IntoView {
                             prop:value=username
                             required
                         />
-                    </div>
-                    <div class="form-control w-full mt-4">
-                        <label class="label">
-                            <span class="label-text">"Password"</span>
-                        </label>
+                    </fieldset>
+                    <fieldset class="fieldset w-full mt-2">
+                        <legend class="fieldset-legend">"Password"</legend>
                         <input
                             type="password"
                             placeholder="Password"
@@ -125,7 +120,7 @@ pub fn UserLoginPage() -> impl IntoView {
                             prop:value=password
                             required
                         />
-                    </div>
+                    </fieldset>
                     <div class="card-actions justify-end mt-6">
                         <button type="submit" class="btn btn-primary w-full">
                             "Login"
@@ -139,10 +134,24 @@ pub fn UserLoginPage() -> impl IntoView {
 
 #[component]
 pub fn AdminLoginPage() -> impl IntoView {
-    view! { <PasswordLoginPage title="Admin" endpoint="/api/admin/login" theme="error" /> }
+    view! {
+        <PasswordLoginPage
+            title="Admin"
+            endpoint="/api/admin/login"
+            card_class="w-full max-w-sm !shadow-xl border-t-4 border-error"
+            button_class="btn btn-error w-full"
+        />
+    }
 }
 
 #[component]
 pub fn StaffLoginPage() -> impl IntoView {
-    view! { <PasswordLoginPage title="Staff" endpoint="/api/staff/login" theme="secondary" /> }
+    view! {
+        <PasswordLoginPage
+            title="Staff"
+            endpoint="/api/staff/login"
+            card_class="w-full max-w-sm !shadow-xl border-t-4 border-secondary"
+            button_class="btn btn-secondary w-full"
+        />
+    }
 }

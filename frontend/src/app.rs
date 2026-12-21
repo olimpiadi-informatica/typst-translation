@@ -26,6 +26,7 @@ pub fn App() -> impl IntoView {
 
     provide_context(CompilationManager::new());
     provide_context(color_mode.mode);
+    provide_context(color_mode.set_mode);
 
     Effect::new(move || {
         let mode = color_mode.mode.get();

@@ -102,7 +102,7 @@ pub fn CompilationResults(
             format!("flex flex-col bg-base-200 {}", class.as_ref().cloned().unwrap_or_default())
         }>
             <div class="flex justify-between items-center p-2 bg-base-100 border-b border-base-300">
-                <div class="tabs tabs-boxed">
+                <div class="tabs tabs-box">
                     <button
                         class="tab"
                         class:tab-active=move || tab.get() == PREVIEW

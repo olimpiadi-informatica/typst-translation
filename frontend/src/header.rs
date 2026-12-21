@@ -1,11 +1,13 @@
 use leptos::prelude::*;
 use leptos::task::spawn_local_scoped;
 use leptos_router::hooks::use_navigate;
+use leptos_use::ColorMode;
 use strum::VariantArray;
 
 use crate::api_wrapper::api_post;
 use crate::editor::KeyboardMode;
 use crate::user::ExtUserContext;
+use crate::util::Icon;
 use crate::{show_error, show_success};
 
 type SignalPair<T> = (Signal<T>, WriteSignal<T>);
@@ -73,6 +75,16 @@ pub fn Header(
     };
 
     let user_context = expect_context::<ExtUserContext>();
+    let color_mode = expect_context::<Signal<ColorMode>>();
+    let set_color_mode = expect_context::<WriteSignal<ColorMode>>();
+    let toggle_color_mode = move |_| {
+        let next = if color_mode.get_untracked() == ColorMode::Dark {
+            ColorMode::Light
+        } else {
+            ColorMode::Dark
+        };
+        set_color_mode.set(next);
+    };
 
     view! {
         <div class="navbar bg-base-100 shadow-sm px-4 min-h-16 flex justify-between items-center">
@@ -89,6 +101,21 @@ pub fn Header(
             <div class="navbar-center flex overflow-x-auto">{tabs}</div>
             <div class="navbar-end flex items-center gap-4">
                 {children.map(|c| c())} <div class="flex items-center gap-2">
+                    <button
+                        type="button"
+                        class="btn btn-ghost btn-sm btn-square"
+                        aria-label="Toggle color theme"
+                        title="Toggle color theme"
+                        on:click=toggle_color_mode
+                    >
+                        <Icon icon=Signal::derive(move || {
+                            if color_mode.get() == ColorMode::Dark {
+                                icondata::BsSunFill
+                            } else {
+                                icondata::BsMoonFill
+                            }
+                        }) />
+                    </button>
                     <Show when=move || user_context.get_ext_user_untracked().user.is_some()>
                         <p class="text-sm">"User: "</p>
                         <code class="bg-base-200 px-2 py-1 rounded">

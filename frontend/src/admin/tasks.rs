@@ -11,6 +11,7 @@ use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::JsFuture;
 
 use crate::api_wrapper::{api_get, api_post};
+use crate::util::Card;
 use crate::{show_error, show_success};
 
 #[component]
@@ -107,169 +108,155 @@ pub fn AdminTasksPage() -> impl IntoView {
     };
 
     view! {
-        <div class="p-8 flex flex-col gap-8">
+        <div class="flex flex-col gap-8">
             <div class="flex flex-col md:flex-row gap-8 items-start justify-center">
-                <div class="card bg-base-100 shadow-xl max-w-lg w-full">
-                    <div class="card-body">
-                        <h2 class="card-title mb-6">"Import Task"</h2>
-                        {move || match all_data.get().flatten() {
-                            Some(all) => {
-                                Either::Left(
-                                    view! {
-                                        <form
-                                            class="flex flex-col gap-6"
-                                            on:submit=move |ev| {
-                                                ev.prevent_default();
-                                                do_import()
-                                            }
-                                        >
-                                            <div class="form-control w-full">
-                                                <label class="label">
-                                                    <span class="label-text">"Select Contest"</span>
-                                                </label>
-                                                <select
-                                                    class="select select-bordered w-full"
-                                                    required=true
-                                                    on:change=move |ev| {
-                                                        contest_id_signal.set(event_target_value(&ev));
-                                                    }
-                                                >
-                                                    <option
-                                                        value=""
-                                                        disabled
-                                                        selected=move || contest_id_signal.get().is_empty()
-                                                    >
-                                                        "Choose a contest"
-                                                    </option>
-                                                    <For
-                                                        each=move || all.contests.clone()
-                                                        key=|c| c.contest.id
-                                                        let:c
-                                                    >
-                                                        <option value=c.contest.id>{c.contest.name}</option>
-                                                    </For>
-                                                </select>
-                                            </div>
-
-                                            <div class="form-control">
-                                                <label class="label cursor-pointer justify-start gap-4">
-                                                    <input
-                                                        type="checkbox"
-                                                        class="checkbox checkbox-primary"
-                                                        checked=update_signal
-                                                        on:change=move |ev| {
-                                                            update_signal.set(event_target_checked(&ev));
-                                                        }
-                                                    />
-                                                    <span class="label-text">"Update existing tasks"</span>
-                                                </label>
-                                            </div>
-
-                                            <div class="form-control w-full">
-                                                <label class="label">
-                                                    <span class="label-text">
-                                                        "Task ZIP files ("
-                                                        <code class="text-primary">
-                                                            "task-maker-tools export-booklet"
-                                                        </code> ")"
-                                                    </span>
-                                                </label>
-                                                <input
-                                                    type="file"
-                                                    class="file-input file-input-bordered w-full"
-                                                    accept="application/zip"
-                                                    multiple=true
-                                                    required=true
-                                                    node_ref=input_ref
-                                                />
-                                            </div>
-
-                                            <div class="card-actions justify-end mt-4">
-                                                <button
-                                                    type="submit"
-                                                    class="btn btn-primary w-full"
-                                                    disabled=loading
-                                                >
-                                                    {move || {
-                                                        if loading.get() {
-                                                            view! {
-                                                                <span class="loading loading-spinner loading-xs"></span>
-                                                                "Importing..."
-                                                            }
-                                                                .into_any()
-                                                        } else {
-                                                            view! { "Import" }.into_any()
-                                                        }
-                                                    }}
-                                                </button>
-                                            </div>
-                                        </form>
-                                    },
-                                )
-                            }
-                            None => {
-                                Either::Right(
-                                    view! {
-                                        <div class="flex flex-col items-center py-8">
-                                            <span class="loading loading-spinner loading-lg text-primary"></span>
-                                            <p class="mt-4 text-base-content/60">
-                                                "Loading contests..."
-                                            </p>
-                                        </div>
-                                    },
-                                )
-                            }
-                        }}
-                    </div>
-                </div>
-
-                <div class="card bg-base-100 shadow-xl max-w-lg w-full">
-                    <div class="card-body">
-                        <h2 class="card-title mb-6">"Create Contest Day"</h2>
-                        <form
-                            class="flex flex-col gap-6"
-                            on:submit=move |ev| {
-                                ev.prevent_default();
-                                do_create_contest()
-                            }
-                        >
-                            <div class="form-control w-full">
-                                <label class="label">
-                                    <span class="label-text">"Contest Name"</span>
-                                </label>
-                                <input
-                                    type="text"
-                                    class="input input-bordered w-full"
-                                    placeholder="e.g. Day 1"
-                                    required=true
-                                    prop:value=new_contest_name
-                                    on:input=move |ev| {
-                                        new_contest_name.set(event_target_value(&ev));
-                                    }
-                                />
-                            </div>
-                            <div class="card-actions justify-end mt-4">
-                                <button
-                                    type="submit"
-                                    class="btn btn-primary w-full"
-                                    disabled=contest_loading
-                                >
-                                    {move || {
-                                        if contest_loading.get() {
-                                            view! {
-                                                <span class="loading loading-spinner loading-xs"></span>
-                                                "Creating..."
-                                            }
-                                                .into_any()
-                                        } else {
-                                            view! { "Create" }.into_any()
+                <Card title="Import Task" class="max-w-lg w-full">
+                    {move || match all_data.get().flatten() {
+                        Some(all) => {
+                            Either::Left(
+                                view! {
+                                    <form
+                                        class="flex flex-col gap-4"
+                                        on:submit=move |ev| {
+                                            ev.prevent_default();
+                                            do_import()
                                         }
-                                    }}
-                                </button>
-                            </div>
-                        </form>
-                    </div>
-                </div>
+                                    >
+                                        <fieldset class="fieldset w-full">
+                                            <legend class="fieldset-legend">"Select Contest"</legend>
+                                            <select
+                                                class="select select-bordered w-full"
+                                                required=true
+                                                on:change=move |ev| {
+                                                    contest_id_signal.set(event_target_value(&ev));
+                                                }
+                                            >
+                                                <option
+                                                    value=""
+                                                    disabled
+                                                    selected=move || contest_id_signal.get().is_empty()
+                                                >
+                                                    "Choose a contest"
+                                                </option>
+                                                <For
+                                                    each=move || all.contests.clone()
+                                                    key=|c| c.contest.id
+                                                    let:c
+                                                >
+                                                    <option value=c.contest.id>{c.contest.name}</option>
+                                                </For>
+                                            </select>
+                                        </fieldset>
+
+                                        <label class="label cursor-pointer justify-start gap-3">
+                                            <input
+                                                type="checkbox"
+                                                class="checkbox checkbox-primary"
+                                                checked=update_signal
+                                                on:change=move |ev| {
+                                                    update_signal.set(event_target_checked(&ev));
+                                                }
+                                            />
+                                            <span>"Update existing tasks"</span>
+                                        </label>
+
+                                        <fieldset class="fieldset w-full">
+                                            <legend class="fieldset-legend">
+                                                "Task ZIP files ("
+                                                <code class="text-primary">
+                                                    "task-maker-tools export-booklet"
+                                                </code> ")"
+                                            </legend>
+                                            <input
+                                                type="file"
+                                                class="file-input file-input-bordered w-full"
+                                                accept="application/zip"
+                                                multiple=true
+                                                required=true
+                                                node_ref=input_ref
+                                            />
+                                        </fieldset>
+
+                                        <div class="card-actions justify-end mt-4">
+                                            <button
+                                                type="submit"
+                                                class="btn btn-primary w-full"
+                                                disabled=loading
+                                            >
+                                                {move || {
+                                                    if loading.get() {
+                                                        view! {
+                                                            <span class="loading loading-spinner loading-xs"></span>
+                                                            "Importing..."
+                                                        }
+                                                            .into_any()
+                                                    } else {
+                                                        view! { "Import" }.into_any()
+                                                    }
+                                                }}
+                                            </button>
+                                        </div>
+                                    </form>
+                                },
+                            )
+                        }
+                        None => {
+                            Either::Right(
+                                view! {
+                                    <div class="flex flex-col items-center py-8">
+                                        <span class="loading loading-spinner loading-lg text-primary"></span>
+                                        <p class="mt-4 text-base-content/60">
+                                            "Loading contests..."
+                                        </p>
+                                    </div>
+                                },
+                            )
+                        }
+                    }}
+                </Card>
+
+                <Card title="Create Contest Day" class="max-w-lg w-full">
+                    <form
+                        class="flex flex-col gap-4"
+                        on:submit=move |ev| {
+                            ev.prevent_default();
+                            do_create_contest()
+                        }
+                    >
+                        <fieldset class="fieldset w-full">
+                            <legend class="fieldset-legend">"Contest Name"</legend>
+                            <input
+                                type="text"
+                                class="input input-bordered w-full"
+                                placeholder="e.g. Day 1"
+                                required=true
+                                prop:value=new_contest_name
+                                on:input=move |ev| {
+                                    new_contest_name.set(event_target_value(&ev));
+                                }
+                            />
+                        </fieldset>
+                        <div class="card-actions justify-end mt-4">
+                            <button
+                                type="submit"
+                                class="btn btn-primary w-full"
+                                disabled=contest_loading
+                            >
+                                {move || {
+                                    if contest_loading.get() {
+                                        view! {
+                                            <span class="loading loading-spinner loading-xs"></span>
+                                            "Creating..."
+                                        }
+                                            .into_any()
+                                    } else {
+                                        view! { "Create" }.into_any()
+                                    }
+                                }}
+                            </button>
+                        </div>
+                    </form>
+                </Card>
             </div>
 
             <div class="w-full">
@@ -284,50 +271,50 @@ pub fn AdminTasksPage() -> impl IntoView {
                                         key=|c| c.contest.id
                                         let:c
                                     >
-                                        <div class="card bg-base-100 shadow-md">
-                                            <div class="card-body p-4">
-                                                <div class="flex justify-between items-center border-b pb-2 mb-4">
-                                                    <h3 class="card-title text-lg">
-                                                        "Contest: " {c.contest.name}
-                                                    </h3>
-                                                    <a
-                                                        class="btn btn-outline btn-sm"
-                                                        href=format!(
-                                                            "/api/admin/export/translations/{}",
-                                                            c.contest.id,
-                                                        )
-                                                        target="_blank"
-                                                    >
-                                                        "Export Translations"
-                                                    </a>
-                                                </div>
-                                                <div class="overflow-x-auto">
-                                                    <table class="table table-zebra w-full">
-                                                        <thead>
-                                                            <tr>
-                                                                <th>"Task Name"</th>
-                                                                <th class="w-32 whitespace-nowrap">"Actions"</th>
-                                                            </tr>
-                                                        </thead>
-                                                        <tbody>
-                                                            <For each=move || c.tasks.clone() key=|t| t.id let:t>
-                                                                <tr>
-                                                                    <td>{t.name}</td>
-                                                                    <td class="whitespace-nowrap">
-                                                                        <A
-                                                                            href=format!("/admin/task/{}/edit", t.id)
-                                                                            attr:class="btn btn-secondary btn-sm"
-                                                                        >
-                                                                            "Edit Files"
-                                                                        </A>
-                                                                    </td>
-                                                                </tr>
-                                                            </For>
-                                                        </tbody>
-                                                    </table>
-                                                </div>
+                                        <Card header=view! {
+                                            <div class="flex justify-between items-center border-b border-base-300 pb-2 mb-4">
+                                                <h3 class="card-title text-lg">
+                                                    "Contest: " {c.contest.name}
+                                                </h3>
+                                                <a
+                                                    class="btn btn-outline btn-sm"
+                                                    href=format!(
+                                                        "/api/admin/export/translations/{}",
+                                                        c.contest.id,
+                                                    )
+                                                    target="_blank"
+                                                >
+                                                    "Export Translations"
+                                                </a>
                                             </div>
-                                        </div>
+                                        }
+                                            .into_any()>
+                                            <div class="overflow-x-auto">
+                                                <table class="table table-zebra w-full">
+                                                    <thead>
+                                                        <tr>
+                                                            <th>"Task Name"</th>
+                                                            <th class="w-32 whitespace-nowrap">"Actions"</th>
+                                                        </tr>
+                                                    </thead>
+                                                    <tbody>
+                                                        <For each=move || c.tasks.clone() key=|t| t.id let:t>
+                                                            <tr>
+                                                                <td>{t.name}</td>
+                                                                <td class="whitespace-nowrap">
+                                                                    <A
+                                                                        href=format!("/admin/task/{}/edit", t.id)
+                                                                        attr:class="btn btn-secondary btn-sm"
+                                                                    >
+                                                                        "Edit Files"
+                                                                    </A>
+                                                                </td>
+                                                            </tr>
+                                                        </For>
+                                                    </tbody>
+                                                </table>
+                                            </div>
+                                        </Card>
                                     </For>
                                 },
                             )

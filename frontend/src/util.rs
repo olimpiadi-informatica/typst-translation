@@ -53,17 +53,32 @@ pub fn NavTabs(
 ) -> impl IntoView {
     let location = leptos_router::hooks::use_location();
     view! {
-        <div role="tablist" class="tabs tabs-boxed">
-            <For each=move || tabs.get() key=|(label, href)| format!("{}-{}", label, href) let(tab)>
-                <A
-                    href=tab.1.clone()
-                    attr:class=move || {
-                        if location.pathname.get() == tab.1 { "tab tab-active" } else { "tab" }
+        <div role="tablist" class="tabs tabs-box">
+            <For
+                each=move || tabs.get().into_iter().enumerate()
+                key=|(_, (label, href))| format!("{}-{}", label, href)
+                children=move |(idx, tab)| {
+                    let href = tab.1.clone();
+                    let href_check = tab.1.clone();
+                    view! {
+                        <A
+                            href=href
+                            attr:class=move || {
+                                let path = location.pathname.get();
+                                let normalized = path.trim_end_matches('/');
+                                let is_active = normalized == href_check
+                                    || (idx == 0
+                                        && href_check
+                                            .rsplit_once('/')
+                                            .is_some_and(|(parent, _)| parent == normalized));
+                                if is_active { "tab tab-active" } else { "tab" }
+                            }
+                        >
+                            {tab.0}
+                        </A>
                     }
-                >
-                    {tab.0}
-                </A>
-            </For>
+                }
+            />
         </div>
     }
 }
