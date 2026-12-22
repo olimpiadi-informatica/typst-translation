@@ -1,9 +1,9 @@
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::fmt::Debug;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
-use color_eyre::eyre::Result;
 use common::fonts::embedded_font_files;
 use common::typst_packages::TypstPackagePayload;
 use futures_util::{SinkExt, StreamExt};
@@ -70,6 +70,24 @@ impl Default for TypstCompilationResult {
     }
 }
 
+fn fetch_bytes_sync(method: &str, url: &str, body: Option<&str>) -> Result<Vec<u8>, String> {
+    let xhr = XmlHttpRequest::new().map_err(|e| format!("{e:?}"))?;
+    xhr.open_with_async(method, url, false)
+        .map_err(|e| format!("{e:?}"))?;
+    if body.is_some() {
+        xhr.set_request_header("Content-Type", "application/json")
+            .map_err(|e| format!("{e:?}"))?;
+    }
+    xhr.set_response_type(web_sys::XmlHttpRequestResponseType::Arraybuffer);
+    xhr.send_with_opt_str(body).map_err(|e| format!("{e:?}"))?;
+    let status = xhr.status().map_err(|e| format!("{e:?}"))?;
+    if !(200..300).contains(&status) {
+        return Err(format!("HTTP {status}"));
+    }
+    let res = xhr.response().map_err(|e| format!("{e:?}"))?;
+    Ok(js_sys::Uint8Array::new(&res).to_vec())
+}
+
 #[derive(Debug, Default)]
 struct PackagesCache {
     packages: HashMap<PackageSpec, HashMap<PathBuf, Vec<u8>>>,
@@ -80,57 +98,57 @@ impl PackagesCache {
         &mut self,
         package: &PackageSpec,
     ) -> PackageResult<&HashMap<PathBuf, Vec<u8>>> {
-        if !self.packages.contains_key(package) {
-            let PackageSpec {
-                namespace,
-                name,
-                version,
-            } = package;
+        match self.packages.entry(package.clone()) {
+            Entry::Occupied(entry) => Ok(entry.into_mut()),
+            Entry::Vacant(slot) => {
+                let PackageSpec {
+                    namespace,
+                    name,
+                    version,
+                } = package;
 
-            let payload = TypstPackagePayload {
-                namespace: namespace.into(),
-                name: name.into(),
-                version: version.to_string(),
-            };
+                let payload = TypstPackagePayload {
+                    namespace: namespace.into(),
+                    name: name.into(),
+                    version: version.to_string(),
+                };
 
-            let xhr = XmlHttpRequest::new().unwrap();
-            xhr.open_with_async("POST", "/api/typst_packages", false)
-                .unwrap();
-            xhr.set_request_header("Content-Type", "application/json")
-                .unwrap();
-            let body = serde_json::to_string(&payload).unwrap();
-            xhr.set_response_type(web_sys::XmlHttpRequestResponseType::Arraybuffer);
-            xhr.send_with_opt_str(Some(&body)).unwrap();
-            if xhr.status().unwrap() < 200 || xhr.status().unwrap() >= 300 {
-                return Err(PackageError::NetworkFailed(Some(EcoString::from(format!(
-                    "HTTP {}",
-                    xhr.status().unwrap()
-                )))));
-            }
-            let res = xhr.response().unwrap();
-            let array: js_sys::Uint8Array = js_sys::Uint8Array::new(&res);
-            let bytes = array.to_vec();
+                let body = serde_json::to_string(&payload)
+                    .map_err(|e| PackageError::Other(Some(EcoString::from(e.to_string()))))?;
+                let bytes = fetch_bytes_sync("POST", "/api/typst_packages", Some(&body))
+                    .map_err(|e| PackageError::NetworkFailed(Some(EcoString::from(e))))?;
 
-            let mut files = HashMap::new();
-            let mut archive = Archive::new(bytes.as_slice());
-            for entry in archive.entries().unwrap() {
-                let mut entry = entry.unwrap();
-                if !entry.header().entry_type().is_file() {
-                    continue;
+                let mut files = HashMap::new();
+                let mut archive = Archive::new(bytes.as_slice());
+                let entries = archive.entries().map_err(|e| {
+                    PackageError::MalformedArchive(Some(EcoString::from(e.to_string())))
+                })?;
+                for entry in entries {
+                    let mut entry = entry.map_err(|e| {
+                        PackageError::MalformedArchive(Some(EcoString::from(e.to_string())))
+                    })?;
+                    if !entry.header().entry_type().is_file() {
+                        continue;
+                    }
+                    let path = entry
+                        .path()
+                        .map_err(|e| {
+                            PackageError::MalformedArchive(Some(EcoString::from(e.to_string())))
+                        })?
+                        .to_path_buf();
+                    let path = path.strip_prefix("./").unwrap_or(&path).to_owned();
+                    let mut content = vec![];
+                    std::io::copy(&mut entry, &mut content).map_err(|e| {
+                        PackageError::MalformedArchive(Some(EcoString::from(e.to_string())))
+                    })?;
+                    files.insert(path, content);
                 }
-                let path = entry.path().unwrap().to_path_buf();
-                let path = path.strip_prefix("./").unwrap_or(&path).to_owned();
-                let mut content = vec![];
-                std::io::copy(&mut entry, &mut content).unwrap();
-                files.insert(path, content);
+
+                info!("Loaded package {package:?} with {} files", files.len());
+
+                Ok(slot.insert(files))
             }
-
-            info!("Loaded package {package:?} with {} files", files.len());
-
-            self.packages.insert(package.clone(), files);
         }
-
-        Ok(self.packages.get(package).unwrap())
     }
 }
 
@@ -177,7 +195,7 @@ impl TypstCompiler {
     }
 
     /// Compile the Typst file.
-    fn compile(&mut self) -> Result<TypstCompilationResult> {
+    fn compile(&mut self) -> TypstCompilationResult {
         let mut inputs = Dict::new();
         let has_gen_toml = self
             .files
@@ -233,10 +251,10 @@ impl TypstCompiler {
             Ok(doc) => doc,
             Err(err) => {
                 add_errors(&err);
-                return Ok(TypstCompilationResult {
+                return TypstCompilationResult {
                     document: None,
                     messages,
-                });
+                };
             }
         };
 
@@ -249,20 +267,22 @@ impl TypstCompiler {
             Ok(pdf) => pdf,
             Err(err) => {
                 add_errors(&err);
-                return Ok(TypstCompilationResult {
+                return TypstCompilationResult {
                     document: None,
                     messages,
-                });
+                };
             }
         };
-        Ok(TypstCompilationResult {
+        TypstCompilationResult {
             document: Some(TypstCompiledDocument { svg_pages, pdf }),
             messages,
-        })
+        }
     }
 
     fn get_file(&self, id: FileId) -> FileResult<Vec<u8>> {
-        let mut packages = self.packages.try_lock().expect("lock poisoned");
+        let mut packages = self.packages.try_lock().map_err(|_| {
+            FileError::Other(Some(EcoString::from("package cache lock unavailable")))
+        })?;
         let file_store = match id.root() {
             VirtualRoot::Package(package) => packages.get_package_files(package)?,
             VirtualRoot::Project => &self.files,
@@ -286,7 +306,7 @@ impl World for TypstCompiler {
     }
 
     fn font(&self, index: usize) -> Option<Font> {
-        Some(self.fonts[index].clone())
+        self.fonts.get(index).cloned()
     }
 
     fn main(&self) -> FileId {
@@ -338,33 +358,28 @@ pub async fn TypstWorker(mut scope: ReactorScope<TypstWorkerInput, TypstCompilat
                 continue;
             }
             info!("Loading extra font: {}", font_code);
+            let mut all_loaded = true;
             for weight in ["Regular", "Bold"] {
                 let url = format!(
                     "/cjk/NotoSerifCJK{}-{}.otf",
                     font_code.to_lowercase(),
                     weight
                 );
-                let xhr = XmlHttpRequest::new().unwrap();
-                xhr.open_with_async("GET", &url, false).unwrap();
-                xhr.set_response_type(web_sys::XmlHttpRequestResponseType::Arraybuffer);
-                xhr.send().unwrap();
-                if xhr.status().unwrap() >= 200 && xhr.status().unwrap() < 300 {
-                    let res = xhr.response().unwrap();
-                    let array: js_sys::Uint8Array = js_sys::Uint8Array::new(&res);
-                    compiler.add_fonts(array.to_vec());
-                } else {
-                    tracing::error!(
-                        "Failed to load font {}: HTTP {}",
-                        url,
-                        xhr.status().unwrap()
-                    );
+                match fetch_bytes_sync("GET", &url, None) {
+                    Ok(bytes) => compiler.add_fonts(bytes),
+                    Err(e) => {
+                        tracing::error!("Failed to load font {url}: {e}");
+                        all_loaded = false;
+                    }
                 }
             }
-            loaded_extra_fonts.insert(font_code);
+            if all_loaded {
+                loaded_extra_fonts.insert(font_code);
+            }
         }
 
         compiler.set_files(input.files);
-        let result = compiler.compile().unwrap();
+        let result = compiler.compile();
         if scope.send(result).await.is_err() {
             break;
         }
