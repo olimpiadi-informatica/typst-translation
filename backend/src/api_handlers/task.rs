@@ -25,12 +25,13 @@ pub async fn get_task_by_id(
 
 pub async fn update_translation(
     State(app_state): State<AppState>,
-    _user: AuthUser,
+    user: AuthUser,
     Json(req): Json<UpdateTranslationRequest>,
 ) -> Result<Json<()>, Error> {
-    let content_hash = save_file(&req.content).await?;
-
     let mut tx = app_state.begin_immediate().await?;
+    translation_db::ensure_can_edit_translation(&mut tx, user.id, req.task_id, req.language_id)
+        .await?;
+
     let translation = sqlx::query_as!(
         Translation,
         "SELECT * FROM translations WHERE task_id = ? AND language_id = ?",
@@ -45,6 +46,8 @@ pub async fn update_translation(
             "Tried to update a translation without holding the lock".to_string(),
         ));
     }
+
+    let content_hash = save_file(&req.content).await?;
 
     sqlx::query!(
         "UPDATE translations SET content_hash = ? WHERE id = ?",
