@@ -21,6 +21,7 @@ struct IOTextPart {
 
 #[derive(Debug, Serialize, Deserialize)]
 struct IOParts {
+    #[serde(default)]
     parts: Vec<IOTextPart>,
     role: Option<String>,
 }
@@ -59,7 +60,7 @@ struct UsageMetadata {
 
 #[derive(Debug, Deserialize)]
 struct Candidate {
-    content: IOParts,
+    content: Option<IOParts>,
     #[allow(unused)]
     #[serde(flatten)]
     other_fields: HashMap<String, serde_json::Value>,
@@ -67,6 +68,7 @@ struct Candidate {
 
 #[derive(Debug, Deserialize)]
 struct Response {
+    #[serde(default)]
     candidates: Vec<Candidate>,
     #[serde(rename = "usageMetadata")]
     usage_metadata: UsageMetadata,
@@ -81,7 +83,7 @@ pub async fn get_ai_translation(
 ) -> Result<Json<String>, Error> {
     let task = get_task_by_id(app_state.db(), params.task_id).await?;
 
-    if user.automatic_translation_budget == 0 {
+    if user.automatic_translation_budget <= 0 {
         return Err(Error::TranslationBudgetExhausted);
     }
 
@@ -134,7 +136,15 @@ pub async fn get_ai_translation(
     response.error_for_status_ref()?;
     let response: Response = response.json().await?;
 
-    let text = response.candidates[0].content.parts[0].text.clone();
+    let text = response
+        .candidates
+        .first()
+        .and_then(|c| c.content.as_ref())
+        .and_then(|c| c.parts.first())
+        .map(|p| p.text.clone())
+        .ok_or_else(|| {
+            Error::InternalServerError("Gemini returned an empty response".to_string())
+        })?;
 
     info!(
         response_other_fields = ?response.other_fields,
@@ -160,7 +170,7 @@ pub async fn get_ai_translation(
         }
     };
 
-    let user = get_by_id(&mut *tx, user.id).await?.unwrap();
+    let user = get_by_id(&mut *tx, user.id).await?.ok_or(Error::NotFound)?;
 
     let new_budget = (user.automatic_translation_budget - budget_cost).max(0);
     let new_usage = user.tokens_used + budget_cost;
