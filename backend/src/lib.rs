@@ -142,7 +142,11 @@ impl AppState {
                 "/api/tasks/{task_id}",
                 get(api_handlers::task::get_task_by_id),
             )
-            .route("/api/tasks/import", post(api_handlers::task::import_task))
+            .route(
+                "/api/tasks/import",
+                post(api_handlers::task::import_task)
+                    .layer(DefaultBodyLimit::max(1024 * 1024 * 1024)),
+            )
             .route(
                 "/api/languages/{language_id}",
                 get(api_handlers::languages::get_language_by_id),
@@ -193,7 +197,8 @@ impl AppState {
             )
             .route(
                 "/api/admin/update_task_files",
-                post(api_handlers::admin::update_task_files),
+                post(api_handlers::admin::update_task_files)
+                    .layer(DefaultBodyLimit::max(1024 * 1024 * 1024)),
             )
             .route(
                 "/api/admin/create_contest",
@@ -215,7 +220,6 @@ impl AppState {
                     .fallback(ServeFile::new("dist/index.html")),
             )
             .layer(axum::middleware::from_fn(trace_requests))
-            .layer(DefaultBodyLimit::max(1024 * 1024 * 1024))
             .with_state(self)
     }
 }
