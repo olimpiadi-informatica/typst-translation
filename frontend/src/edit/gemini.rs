@@ -26,9 +26,9 @@ pub fn Gemini(
         spawn_local_scoped(async move {
             set_loading.set(true);
             let model_val = match model.get_untracked().as_str() {
-                "pro" => GeminiModel::Gemini31Pro,
-                "flash" => GeminiModel::Gemini31FlashLite,
-                _ => GeminiModel::Gemini31FlashLite,
+                "helium" => GeminiModel::GeminiHelium,
+                "flash" => GeminiModel::Gemini35FlashLite,
+                _ => GeminiModel::Gemini35FlashLite,
             };
             let payload = GeminiRequest {
                 task_id: task_id.get_untracked(),
@@ -104,10 +104,10 @@ pub fn Gemini(
                                 }
                             >
                                 <option value="flash" selected=move || model.get() == "flash">
-                                    "Gemini 3.1 Flash Lite"
+                                    "Gemini 3.5 Flash-Lite"
                                 </option>
-                                <option value="pro" selected=move || model.get() == "pro">
-                                    "Gemini 3.1 Pro"
+                                <option value="helium" selected=move || model.get() == "helium">
+                                    "Gemini Helium"
                                 </option>
                             </select>
                         </fieldset>

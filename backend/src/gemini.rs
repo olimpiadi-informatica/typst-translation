@@ -27,8 +27,8 @@ struct IOParts {
 
 #[derive(Debug, Serialize)]
 struct ThinkingConfig {
-    #[serde(rename = "thinkingBudget")]
-    thinking_budget: i64,
+    #[serde(rename = "thinkingLevel")]
+    thinking_level: &'static str,
 }
 
 #[derive(Debug, Serialize)]
@@ -108,9 +108,9 @@ pub async fn get_ai_translation(
             role: None,
         },
         generation_config: GenerationConfig {
-            max_output_tokens: 100_000,
+            max_output_tokens: 65_536,
             thinking_config: ThinkingConfig {
-                thinking_budget: 20_000,
+                thinking_level: params.model.thinking_level(),
             },
         },
         contents: IOParts {

@@ -2,31 +2,38 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Serialize, Deserialize)]
 pub enum GeminiModel {
-    Gemini31Pro,
-    Gemini31FlashLite,
+    GeminiHelium,
+    Gemini35FlashLite,
 }
 
 impl GeminiModel {
     pub fn api_name(&self) -> &'static str {
         match self {
-            GeminiModel::Gemini31Pro => "gemini-3.1-pro-preview",
-            GeminiModel::Gemini31FlashLite => "gemini-3.1-flash-lite-preview",
+            GeminiModel::GeminiHelium => "gemini-helium",
+            GeminiModel::Gemini35FlashLite => "gemini-3.5-flash-lite",
+        }
+    }
+
+    pub fn thinking_level(&self) -> &'static str {
+        match self {
+            GeminiModel::GeminiHelium => "medium",
+            GeminiModel::Gemini35FlashLite => "minimal",
         }
     }
 
     // cost in 1/10^9 dollars per token.
     pub fn token_input_cost(&self) -> i64 {
         match self {
-            GeminiModel::Gemini31Pro => 2000,
-            GeminiModel::Gemini31FlashLite => 250,
+            GeminiModel::GeminiHelium => 1500,
+            GeminiModel::Gemini35FlashLite => 300,
         }
     }
 
     // cost in 1/10^9 dollars per token.
     pub fn token_output_cost(&self) -> i64 {
         match self {
-            GeminiModel::Gemini31Pro => 12000,
-            GeminiModel::Gemini31FlashLite => 1500,
+            GeminiModel::GeminiHelium => 7500,
+            GeminiModel::Gemini35FlashLite => 2500,
         }
     }
 }
