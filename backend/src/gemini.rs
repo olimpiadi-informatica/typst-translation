@@ -163,12 +163,7 @@ pub async fn get_ai_translation(
 
     info!(budget_cost, dollar_cost);
 
-    let mut tx = loop {
-        let tx = app_state.db().try_begin_with("BEGIN IMMEDIATE").await?;
-        if let Some(tx) = tx {
-            break tx;
-        }
-    };
+    let mut tx = app_state.begin_immediate().await?;
 
     let user = get_by_id(&mut *tx, user.id).await?.ok_or(Error::NotFound)?;
 

@@ -46,6 +46,22 @@ impl AppState {
         &self.db
     }
 
+    pub async fn begin_immediate(
+        &self,
+    ) -> std::result::Result<sqlx::Transaction<'static, sqlx::Sqlite>, common::error::Error> {
+        let mut delay_ms = 5u64;
+        for _ in 0..50 {
+            if let Some(tx) = self.db.try_begin_with("BEGIN IMMEDIATE").await? {
+                return Ok(tx);
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+            delay_ms = (delay_ms * 2).min(100);
+        }
+        Err(common::error::Error::InternalServerError(
+            "Timed out waiting for database write lock".to_string(),
+        ))
+    }
+
     pub fn config(&self) -> &AppConfig {
         &self.config
     }
