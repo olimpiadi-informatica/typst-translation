@@ -212,7 +212,7 @@ impl AppState {
             .fallback_service(
                 ServeDir::new("dist")
                     .precompressed_br()
-                    .not_found_service(ServeFile::new("dist/index.html")),
+                    .fallback(ServeFile::new("dist/index.html")),
             )
             .layer(axum::middleware::from_fn(trace_requests))
             .layer(DefaultBodyLimit::max(1024 * 1024 * 1024))
