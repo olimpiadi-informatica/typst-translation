@@ -11,7 +11,10 @@ test.describe('HomePage, contestant languages, public sharing & finalization', (
     const seed = await seedBasicContest(api);
 
     // Bob logs in and marks FR public so Alice can choose it.
-    const bobCtx = await browser.newContext({ baseURL: server.baseUrl });
+    const bobCtx = await browser.newContext({
+      baseURL: server.baseUrl,
+      ignoreHTTPSErrors: true,
+    });
     const bobPage = await bobCtx.newPage();
     try {
       await loginAsUser(bobPage, seed.bob.username, seed.bob.password);

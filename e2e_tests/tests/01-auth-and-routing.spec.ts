@@ -112,7 +112,10 @@ test.describe('Auth, roles, routing & impersonation', () => {
     const seed = await seedBasicContest(api);
 
     // User logs in on a separate browser context.
-    const userCtx = await browser.newContext({ baseURL: server.baseUrl });
+    const userCtx = await browser.newContext({
+      baseURL: server.baseUrl,
+      ignoreHTTPSErrors: true,
+    });
     const userPage = await userCtx.newPage();
     try {
       await loginAsUser(userPage, seed.alice.username, seed.alice.password);

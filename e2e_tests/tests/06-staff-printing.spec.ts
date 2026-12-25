@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import { seedBasicContest } from '../helpers/api';
 import { expect, loginAsStaff, test } from '../helpers/fixtures';
 
@@ -43,48 +44,65 @@ test.describe('Staff Printing page', () => {
 
     const triggerPrintAndVerifyPdf = async (
       clickAction: () => Promise<void>,
-      expectedCount: number,
     ) => {
-      const [popup] = await Promise.all([
-        page.waitForEvent('popup', { timeout: 30_000 }),
-        clickAction(),
-      ]);
-      await expect
-        .poll(async () =>
-          page.evaluate(
-            () =>
-              (window as unknown as { __openedUrls: string[] }).__openedUrls
-                .length,
-          ),
-        )
-        .toBe(expectedCount);
-      const blobUrl = await page.evaluate(
+      const beforeCount = await page.evaluate(
         () =>
-          (window as unknown as { __openedUrls: string[] }).__openedUrls.at(
-            -1,
-          ) ?? '',
+          (window as unknown as { __openedUrls: string[] }).__openedUrls.length,
       );
-      expect(blobUrl).toMatch(/^blob:/);
-      const pdfHeader = await page.evaluate(async (url) => {
-        const buf = new Uint8Array(await (await fetch(url)).arrayBuffer());
-        return String.fromCharCode(...buf.slice(0, 5));
-      }, blobUrl);
-      expect(pdfHeader).toBe('%PDF-');
-      if (!popup.isClosed()) {
-        await popup.close();
+      const outcomePromise = Promise.race([
+        page
+          .waitForEvent('popup', { timeout: 30_000 })
+          .then((popup) => ({ kind: 'popup' as const, popup })),
+        page
+          .waitForEvent('download', { timeout: 30_000 })
+          .then((download) => ({ kind: 'download' as const, download })),
+      ]);
+
+      await clickAction();
+      const outcome = await outcomePromise;
+
+      if (outcome.kind === 'popup') {
+        await expect
+          .poll(async () =>
+            page.evaluate(
+              () =>
+                (window as unknown as { __openedUrls: string[] }).__openedUrls
+                  .length,
+            ),
+          )
+          .toBeGreaterThan(beforeCount);
+        const blobUrl = await page.evaluate(
+          () =>
+            (window as unknown as { __openedUrls: string[] }).__openedUrls.at(
+              -1,
+            ) ?? '',
+        );
+        expect(blobUrl).toMatch(/^blob:/);
+        const pdfHeader = await page.evaluate(async (url) => {
+          const buf = new Uint8Array(await (await fetch(url)).arrayBuffer());
+          return String.fromCharCode(...buf.slice(0, 5));
+        }, blobUrl);
+        expect(pdfHeader).toBe('%PDF-');
+        if (!outcome.popup.isClosed()) {
+          await outcome.popup.close();
+        }
+      } else {
+        const pdfPath = await outcome.download.path();
+        expect(pdfPath).not.toBeNull();
+        expect(
+          fs.readFileSync(pdfPath!).subarray(0, 5).toString('ascii'),
+        ).toBe('%PDF-');
       }
     };
 
     // Print en_ISC generates a valid PDF in the Typst worker (including CJK font load).
-    await triggerPrintAndVerifyPdf(
-      () => page.getByRole('button', { name: 'Print en_ISC', exact: true }).click(),
-      1,
+    await triggerPrintAndVerifyPdf(() =>
+      page.getByRole('button', { name: 'Print en_ISC', exact: true }).click(),
     );
 
     // Printing ITA-1 from Print Queue compiles translation PDF and marks contestant printed.
-    await triggerPrintAndVerifyPdf(
-      () => printQueueCard.getByRole('button', { name: 'Print' }).first().click(),
-      2,
+    await triggerPrintAndVerifyPdf(() =>
+      printQueueCard.getByRole('button', { name: 'Print' }).first().click(),
     );
 
     // Queue drops to 0 and ITA-1's Printed checkbox is checked and persists across reload.

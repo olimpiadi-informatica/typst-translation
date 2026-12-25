@@ -1,9 +1,91 @@
-import { ChildProcess, spawn } from 'node:child_process';
+import { ChildProcess, execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
+import http from 'node:http';
+import https from 'node:https';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+
+let cachedTlsCert: { key: string; cert: string } | null = null;
+
+function getSelfSignedCert(): { key: string; cert: string } {
+  if (cachedTlsCert) {
+    return cachedTlsCert;
+  }
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'typst-e2e-cert-'));
+  const keyPath = path.join(tmpDir, 'key.pem');
+  const certPath = path.join(tmpDir, 'cert.pem');
+  try {
+    execFileSync(
+      'openssl',
+      [
+        'req',
+        '-x509',
+        '-newkey',
+        'rsa:2048',
+        '-keyout',
+        keyPath,
+        '-out',
+        certPath,
+        '-days',
+        '1',
+        '-nodes',
+        '-subj',
+        '/CN=127.0.0.1',
+        '-addext',
+        'subjectAltName=IP:127.0.0.1,DNS:localhost',
+      ],
+      { stdio: 'ignore' },
+    );
+    cachedTlsCert = {
+      key: fs.readFileSync(keyPath, 'utf8'),
+      cert: fs.readFileSync(certPath, 'utf8'),
+    };
+    return cachedTlsCert;
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+}
+
+async function startHttpsProxy(
+  targetPort: number,
+): Promise<{ server: https.Server; port: number }> {
+  const { key, cert } = getSelfSignedCert();
+  const proxy = https.createServer({ key, cert }, (req, res) => {
+    const proxyReq = http.request(
+      {
+        hostname: '127.0.0.1',
+        port: targetPort,
+        path: req.url,
+        method: req.method,
+        headers: req.headers,
+      },
+      (proxyRes) => {
+        res.writeHead(proxyRes.statusCode ?? 502, proxyRes.headers);
+        proxyRes.pipe(res);
+      },
+    );
+    proxyReq.on('error', () => {
+      if (!res.headersSent) {
+        res.writeHead(502);
+      }
+      res.end();
+    });
+    req.pipe(proxyReq);
+  });
+
+  await new Promise<void>((resolve, reject) => {
+    proxy.once('error', reject);
+    proxy.listen(0, '127.0.0.1', () => resolve());
+  });
+  const addr = proxy.address();
+  if (!addr || typeof addr === 'string') {
+    proxy.close();
+    throw new Error('Failed to bind local HTTPS proxy');
+  }
+  return { server: proxy, port: addr.port };
+}
 
 const HELPERS_DIR = path.dirname(fileURLToPath(import.meta.url));
 export const REPO_ROOT = path.resolve(HELPERS_DIR, '../..');
@@ -69,21 +151,27 @@ async function allocateFreePort(): Promise<number> {
 
 export class BackendServer {
   readonly baseUrl: string;
+  readonly backendUrl: string;
   readonly workDir: string;
   private readonly proc: ChildProcess;
+  private readonly proxy: https.Server;
   private logs: string[] = [];
   private exited = false;
   private exitCode: number | null = null;
 
   private constructor(
     baseUrl: string,
+    backendUrl: string,
     workDir: string,
     proc: ChildProcess,
+    proxy: https.Server,
     logs: string[],
   ) {
     this.baseUrl = baseUrl;
+    this.backendUrl = backendUrl;
     this.workDir = workDir;
     this.proc = proc;
+    this.proxy = proxy;
     this.logs = logs;
     this.proc.on('exit', (code) => {
       this.exited = true;
@@ -130,8 +218,17 @@ export class BackendServer {
     proc.stdout?.on('data', (chunk: Buffer) => logs.push(chunk.toString()));
     proc.stderr?.on('data', (chunk: Buffer) => logs.push(chunk.toString()));
 
-    const baseUrl = `http://127.0.0.1:${port}`;
-    const server = new BackendServer(baseUrl, workDir, proc, logs);
+    const backendUrl = `http://127.0.0.1:${port}`;
+    const { server: proxy, port: httpsPort } = await startHttpsProxy(port);
+    const baseUrl = `https://127.0.0.1:${httpsPort}`;
+    const server = new BackendServer(
+      baseUrl,
+      backendUrl,
+      workDir,
+      proc,
+      proxy,
+      logs,
+    );
 
     try {
       await server.waitUntilReady(15_000);
@@ -152,7 +249,7 @@ export class BackendServer {
         );
       }
       try {
-        const res = await fetch(`${this.baseUrl}/api/whoami`, {
+        const res = await fetch(`${this.backendUrl}/api/whoami`, {
           method: 'POST',
         });
         if (res.ok) {
@@ -164,11 +261,16 @@ export class BackendServer {
       await new Promise((r) => setTimeout(r, 40));
     }
     throw new Error(
-      `Timed out waiting for backend at ${this.baseUrl}.\nLogs:\n${this.getLogs()}`,
+      `Timed out waiting for backend at ${this.backendUrl}.\nLogs:\n${this.getLogs()}`,
     );
   }
 
   async stop(): Promise<void> {
+    await new Promise<void>((resolve) => {
+      this.proxy.close(() => resolve());
+      this.proxy.closeAllConnections?.();
+    });
+
     if (!this.exited && this.proc.pid) {
       await new Promise<void>((resolve) => {
         const killTimer = setTimeout(() => {

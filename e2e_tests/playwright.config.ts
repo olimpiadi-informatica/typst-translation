@@ -67,7 +67,7 @@ const projects = [
         {
           name: 'webkit',
           use: {
-            ...devices['Desktop Safari'],
+            browserName: 'webkit' as const,
             viewport: { width: 1440, height: 900 },
           },
         },
@@ -94,6 +94,7 @@ export default defineConfig({
   outputDir: 'test-results/artifacts',
   use: {
     viewport: { width: 1440, height: 900 },
+    ignoreHTTPSErrors: true,
     trace: 'retain-on-failure',
     screenshot: 'only-on-failure',
   },

@@ -40,6 +40,7 @@ export const test = base.extend<E2EFixtures>({
   api: async ({ server }, use) => {
     const ctx = await playwrightRequest.newContext({
       baseURL: server.baseUrl,
+      ignoreHTTPSErrors: true,
     });
     try {
       await use(new ApiClient(ctx));
