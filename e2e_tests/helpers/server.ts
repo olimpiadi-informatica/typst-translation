@@ -1,0 +1,202 @@
+import { ChildProcess, spawn } from 'node:child_process';
+import fs from 'node:fs';
+import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const HELPERS_DIR = path.dirname(fileURLToPath(import.meta.url));
+export const REPO_ROOT = path.resolve(HELPERS_DIR, '../..');
+
+export const TEST_CREDENTIALS = {
+  adminPassword: 'e2e-admin-password',
+  staffPassword: 'e2e-staff-password',
+  jwtSigningKey: 'e2e-test-jwt-signing-key-0123456789abcdef',
+  geminiApiKey: 'e2e-fake-gemini-key',
+} as const;
+
+function resolveBackendBin(): string {
+  const candidates = [
+    process.env.E2E_BACKEND_BIN,
+    path.join(REPO_ROOT, 'backend/target/debug/backend'),
+    path.join(REPO_ROOT, 'backend/target/release/backend'),
+  ].filter((p): p is string => Boolean(p));
+
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate)) {
+      return candidate;
+    }
+  }
+  throw new Error(
+    `Backend binary not found. Checked: ${candidates.join(', ')}. Build backend or run e2e_tests/run.sh.`,
+  );
+}
+
+function resolveFrontendDist(): string {
+  const candidates = [
+    process.env.E2E_FRONTEND_DIST,
+    path.join(REPO_ROOT, 'frontend/dist-e2e'),
+    path.join(REPO_ROOT, 'frontend/dist'),
+  ].filter((p): p is string => Boolean(p));
+
+  for (const candidate of candidates) {
+    if (fs.existsSync(path.join(candidate, 'index.html'))) {
+      return candidate;
+    }
+  }
+  throw new Error(
+    `Frontend dist not found. Checked: ${candidates.join(', ')}. Build frontend or run e2e_tests/run.sh.`,
+  );
+}
+
+async function allocateFreePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const srv = net.createServer();
+    srv.unref();
+    srv.on('error', reject);
+    srv.listen(0, '127.0.0.1', () => {
+      const addr = srv.address();
+      if (!addr || typeof addr === 'string') {
+        srv.close();
+        reject(new Error('Failed to allocate ephemeral port'));
+        return;
+      }
+      const { port } = addr;
+      srv.close((err) => (err ? reject(err) : resolve(port)));
+    });
+  });
+}
+
+export class BackendServer {
+  readonly baseUrl: string;
+  readonly workDir: string;
+  private readonly proc: ChildProcess;
+  private logs: string[] = [];
+  private exited = false;
+  private exitCode: number | null = null;
+
+  private constructor(
+    baseUrl: string,
+    workDir: string,
+    proc: ChildProcess,
+    logs: string[],
+  ) {
+    this.baseUrl = baseUrl;
+    this.workDir = workDir;
+    this.proc = proc;
+    this.logs = logs;
+    this.proc.on('exit', (code) => {
+      this.exited = true;
+      this.exitCode = code;
+    });
+  }
+
+  getLogs(): string {
+    return this.logs.join('');
+  }
+
+  static async start(): Promise<BackendServer> {
+    const backendBin = resolveBackendBin();
+    const frontendDist = resolveFrontendDist();
+    const port = await allocateFreePort();
+    const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'typst-trans-e2e-'));
+
+    fs.symlinkSync(frontendDist, path.join(workDir, 'dist'));
+
+    const configPath = path.join(workDir, 'config.toml');
+    const configToml = [
+      `jwt_signing_key = "${TEST_CREDENTIALS.jwtSigningKey}"`,
+      `admin_password = "${TEST_CREDENTIALS.adminPassword}"`,
+      `staff_password = "${TEST_CREDENTIALS.staffPassword}"`,
+      `listen_address = "127.0.0.1:${port}"`,
+      `gemini_api_key = "${TEST_CREDENTIALS.geminiApiKey}"`,
+      '',
+    ].join('\n');
+    fs.writeFileSync(configPath, configToml, 'utf8');
+
+    const dbPath = path.join(workDir, 'db.sqlite');
+    const logs: string[] = [];
+
+    const proc = spawn(backendBin, ['--config-path', configPath], {
+      cwd: workDir,
+      env: {
+        ...process.env,
+        DATABASE_URL: `sqlite://${dbPath}?mode=rwc`,
+        RUST_LOG: process.env.E2E_BACKEND_LOG || 'warn',
+      },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+
+    proc.stdout?.on('data', (chunk: Buffer) => logs.push(chunk.toString()));
+    proc.stderr?.on('data', (chunk: Buffer) => logs.push(chunk.toString()));
+
+    const baseUrl = `http://127.0.0.1:${port}`;
+    const server = new BackendServer(baseUrl, workDir, proc, logs);
+
+    try {
+      await server.waitUntilReady(15_000);
+    } catch (err) {
+      await server.stop();
+      throw err;
+    }
+
+    return server;
+  }
+
+  private async waitUntilReady(timeoutMs: number): Promise<void> {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      if (this.exited) {
+        throw new Error(
+          `Backend exited early with code ${this.exitCode}.\nLogs:\n${this.getLogs()}`,
+        );
+      }
+      try {
+        const res = await fetch(`${this.baseUrl}/api/whoami`, {
+          method: 'POST',
+        });
+        if (res.ok) {
+          return;
+        }
+      } catch {
+        // Server not accepting connections yet.
+      }
+      await new Promise((r) => setTimeout(r, 40));
+    }
+    throw new Error(
+      `Timed out waiting for backend at ${this.baseUrl}.\nLogs:\n${this.getLogs()}`,
+    );
+  }
+
+  async stop(): Promise<void> {
+    if (!this.exited && this.proc.pid) {
+      await new Promise<void>((resolve) => {
+        const killTimer = setTimeout(() => {
+          try {
+            this.proc.kill('SIGKILL');
+          } catch {
+            // Already gone.
+          }
+        }, 3000);
+
+        this.proc.once('exit', () => {
+          clearTimeout(killTimer);
+          resolve();
+        });
+
+        try {
+          this.proc.kill('SIGTERM');
+        } catch {
+          clearTimeout(killTimer);
+          resolve();
+        }
+      });
+    }
+
+    try {
+      fs.rmSync(this.workDir, { recursive: true, force: true });
+    } catch {
+      // Ignore cleanup errors.
+    }
+  }
+}

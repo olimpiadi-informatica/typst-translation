@@ -1,0 +1,172 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  rust-checks:
+    name: Rust fmt, clippy, sqlx & unit tests
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchains
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt, rust-src
+          targets: wasm32-unknown-unknown
+
+      - name: Install Rust nightly (for rustfmt)
+        uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: rustfmt
+
+      - name: Set stable as default toolchain
+        run: rustup default stable
+
+      - name: Restore Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: rust-checks
+          workspaces: |
+            common
+            frontend
+            backend
+
+      - name: Install leptosfmt
+        uses: taiki-e/install-action@v2
+        with:
+          tool: leptosfmt@0.1.33
+
+      - name: Cache sqlx-cli
+        id: sqlx-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/cargo-sqlx
+            ~/.cargo/bin/sqlx
+          key: ${{ runner.os }}-sqlx-cli-0.9.0
+
+      - name: Install sqlx-cli
+        if: steps.sqlx-cache.outputs.cache-hit != 'true'
+        run: cargo install --locked --version 0.9.0 sqlx-cli --no-default-features --features sqlite
+
+      - name: Check formatting (rustfmt & leptosfmt)
+        run: |
+          for crate in common frontend backend; do
+            (cd "$crate" && cargo +nightly fmt --check)
+          done
+          (cd frontend && leptosfmt --check src)
+
+      - name: Run Clippy
+        env:
+          SQLX_OFFLINE: "true"
+        run: |
+          for crate in common frontend backend; do
+            (cd "$crate" && cargo clippy --all-targets --all-features -- -D warnings)
+          done
+
+      - name: Run unit tests
+        env:
+          SQLX_OFFLINE: "true"
+          RUST_LOG: none
+        run: |
+          (cd common && cargo test)
+          (cd backend && cargo test)
+          (cd frontend && cargo test --target x86_64-unknown-linux-gnu --lib)
+
+      - name: Check sqlx prepared queries against fresh migrated DB
+        run: |
+          tmpdb="$(mktemp -u /tmp/ci-sqlx-XXXXXX.sqlite)"
+          trap 'rm -f "${tmpdb}" "${tmpdb}-shm" "${tmpdb}-wal"' EXIT
+          cd backend
+          DATABASE_URL="sqlite://${tmpdb}?mode=rwc" sqlx database create
+          DATABASE_URL="sqlite://${tmpdb}?mode=rwc" sqlx migrate run
+          DATABASE_URL="sqlite://${tmpdb}?mode=rwc" cargo sqlx prepare --check
+
+  e2e:
+    name: E2E (Chromium, Firefox, WebKit)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust stable + wasm32
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rust-src
+          targets: wasm32-unknown-unknown
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: |
+            e2e_tests/package-lock.json
+            frontend/codemirror/package-lock.json
+
+      - name: Restore Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: e2e
+          workspaces: |
+            common
+            frontend
+            backend
+
+      - name: Install trunk
+        uses: taiki-e/install-action@v2
+        with:
+          tool: trunk@0.21.14
+
+      - name: Cache Trunk tools
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/trunk
+          key: ${{ runner.os }}-trunk-tools-${{ hashFiles('frontend/Trunk.toml') }}
+
+      - name: Install E2E dependencies & typecheck
+        working-directory: e2e_tests
+        run: |
+          npm ci
+          npm run typecheck
+
+      - name: Cache Playwright browsers
+        id: pw-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ runner.os }}-pw-${{ hashFiles('e2e_tests/package-lock.json') }}
+
+      - name: Install Playwright browsers & OS deps
+        working-directory: e2e_tests
+        run: |
+          if [ "${{ steps.pw-cache.outputs.cache-hit }}" != "true" ]; then
+            npx playwright install --with-deps chromium firefox webkit
+          else
+            npx playwright install-deps chromium firefox webkit
+          fi
+
+      - name: Build & run Playwright E2E suite
+        env:
+          SQLX_OFFLINE: "true"
+          E2E_INCLUDE_WEBKIT: "1"
+        run: ./e2e_tests/run.sh
+
+      - name: Upload Playwright report & failure artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-test-results
+          path: e2e_tests/test-results
+          retention-days: 7

@@ -4,13 +4,17 @@ set -e
 for crate in common frontend backend; do
   pushd $crate
   cargo +nightly fmt --check
-  cargo clippy --all-targets --all-features -- -D warnings
+  SQLX_OFFLINE=true cargo clippy --all-targets --all-features -- -D warnings
   popd
 done
 
 pushd backend
-cargo sqlx prepare --check
-RUST_LOG=none cargo test --release
+tmpdb="$(mktemp -u /tmp/pre-push-sqlx-XXXXXX.sqlite)"
+trap 'rm -f "${tmpdb}" "${tmpdb}-shm" "${tmpdb}-wal"' EXIT
+DATABASE_URL="sqlite://${tmpdb}?mode=rwc" sqlx database create
+DATABASE_URL="sqlite://${tmpdb}?mode=rwc" sqlx migrate run
+DATABASE_URL="sqlite://${tmpdb}?mode=rwc" cargo sqlx prepare --check
+SQLX_OFFLINE=true RUST_LOG=none cargo test --release
 popd
 
 pushd frontend
