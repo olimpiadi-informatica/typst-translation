@@ -170,12 +170,7 @@ pub fn AdminEditTaskPage() -> impl IntoView {
                 });
 
                 compilation_manager.set_inputs(inputs);
-                compilation_manager.set_extra_fonts(vec![
-                    "SC".into(),
-                    "TC".into(),
-                    "JP".into(),
-                    "KR".into(),
-                ]);
+                compilation_manager.set_load_cjk_fonts(true);
                 compilation_manager.do_compile(false);
             }
         });

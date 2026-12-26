@@ -343,38 +343,27 @@ impl World for TypstCompiler {
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct TypstWorkerInput {
     pub files: HashMap<PathBuf, Vec<u8>>,
-    pub extra_fonts: Vec<String>,
+    pub load_cjk_fonts: bool,
 }
 
 // TODO(veluca): better interface.
 #[reactor]
 pub async fn TypstWorker(mut scope: ReactorScope<TypstWorkerInput, TypstCompilationResult>) {
     let mut compiler = TypstCompiler::new();
-    let mut loaded_extra_fonts = std::collections::HashSet::new();
+    let mut cjk_fonts_loaded = false;
 
     while let Some(input) = scope.next().await {
-        for font_code in input.extra_fonts {
-            if loaded_extra_fonts.contains(&font_code) {
-                continue;
-            }
-            info!("Loading extra font: {}", font_code);
-            let mut all_loaded = true;
-            for weight in ["Regular", "Bold"] {
-                let url = format!(
-                    "/cjk/NotoSerifCJK{}-{}.otf",
-                    font_code.to_lowercase(),
-                    weight
-                );
-                match fetch_bytes_sync("GET", &url, None) {
-                    Ok(bytes) => compiler.add_fonts(bytes),
-                    Err(e) => {
-                        tracing::error!("Failed to load font {url}: {e}");
-                        all_loaded = false;
-                    }
+        if input.load_cjk_fonts && !cjk_fonts_loaded {
+            info!("Loading CJK font collection");
+            let url = "/cjk/NotoSerifCJK-VF.otf.ttc";
+            match fetch_bytes_sync("GET", url, None) {
+                Ok(bytes) => {
+                    compiler.add_fonts(bytes);
+                    cjk_fonts_loaded = true;
                 }
-            }
-            if all_loaded {
-                loaded_extra_fonts.insert(font_code);
+                Err(e) => {
+                    tracing::error!("Failed to load font {url}: {e}");
+                }
             }
         }
 

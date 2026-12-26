@@ -436,12 +436,7 @@ pub fn Contest(contest_id: i64) -> impl IntoView {
 
                             typst_worker.send_input(TypstWorkerInput {
                                 files,
-                                extra_fonts: vec![
-                                    "SC".into(),
-                                    "TC".into(),
-                                    "JP".into(),
-                                    "KR".into(),
-                                ],
+                                load_cjk_fonts: true,
                             });
                             let Some(response) = typst_worker.next().await else {
                                 worker_alive = false;

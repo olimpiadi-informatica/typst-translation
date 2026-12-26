@@ -381,23 +381,12 @@ pub fn EditPage() -> impl IntoView {
     {
         let compilation_manager = compilation_manager.clone();
         Effect::new(move || {
-            let mut extra_fonts = Vec::new();
-            if cjk_fonts_all.get() {
-                extra_fonts = vec!["SC".into(), "TC".into(), "JP".into(), "KR".into()];
-            } else if let Some(Some(Some(lang))) = lang.get() {
-                let code = lang.code.to_lowercase();
-                if code.contains("zh") {
-                    extra_fonts.push("SC".into());
-                    extra_fonts.push("TC".into());
-                }
-                if code.contains("ja") {
-                    extra_fonts.push("JP".into());
-                }
-                if code.contains("ko") {
-                    extra_fonts.push("KR".into());
-                }
-            }
-            compilation_manager.set_extra_fonts(extra_fonts);
+            let load_cjk = cjk_fonts_all.get()
+                || lang.get().flatten().flatten().is_some_and(|l| {
+                    let code = l.code.to_lowercase();
+                    code.contains("zh") || code.contains("ja") || code.contains("ko")
+                });
+            compilation_manager.set_load_cjk_fonts(load_cjk);
             compilation_manager.do_compile(false);
         });
     }
@@ -531,7 +520,7 @@ pub fn EditPage() -> impl IntoView {
                 </div>
                 <div class="flex flex-wrap items-center gap-x-4 gap-y-2">
                     <label class="flex items-center gap-2 text-sm whitespace-nowrap cursor-pointer">
-                        <span>"All CJK fonts"</span>
+                        <span>"CJK fonts"</span>
                         <input
                             type="checkbox"
                             class="toggle toggle-sm"

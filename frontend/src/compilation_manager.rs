@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -34,7 +35,7 @@ pub struct CompilationManagerInner {
     epoch: RwSignal<usize>,
     wait_until: RwSignal<Instant>,
     inputs: Mutex<HashMap<PathBuf, Signal<Vec<u8>>>>,
-    extra_fonts: Mutex<Vec<String>>,
+    load_cjk_fonts: AtomicBool,
 }
 
 #[derive(Debug, Clone)]
@@ -51,7 +52,7 @@ impl CompilationManager {
             epoch: RwSignal::new(0),
             wait_until: RwSignal::new(Instant::now()),
             inputs: Mutex::new(HashMap::new()),
-            extra_fonts: Mutex::new(Vec::new()),
+            load_cjk_fonts: AtomicBool::new(false),
         }));
         spawn_local(ret.clone().compile_loop(recv));
         ret
@@ -61,8 +62,8 @@ impl CompilationManager {
         *self.0.inputs.lock().unwrap() = inputs;
     }
 
-    pub fn set_extra_fonts(&self, extra_fonts: Vec<String>) {
-        *self.0.extra_fonts.lock().unwrap() = extra_fonts;
+    pub fn set_load_cjk_fonts(&self, load: bool) {
+        self.0.load_cjk_fonts.store(load, Ordering::Relaxed);
     }
 
     pub fn get_result(&self) -> Signal<TypstCompilationResult> {
@@ -116,8 +117,11 @@ impl CompilationManager {
                 .iter()
                 .map(|(k, v)| (k.clone(), v.get_untracked().to_vec()))
                 .collect::<HashMap<_, _>>();
-            let extra_fonts = self.0.extra_fonts.lock().unwrap().clone();
-            typst_worker.send_input(TypstWorkerInput { files, extra_fonts });
+            let load_cjk_fonts = self.0.load_cjk_fonts.load(Ordering::Relaxed);
+            typst_worker.send_input(TypstWorkerInput {
+                files,
+                load_cjk_fonts,
+            });
             let response = typst_worker.next().await.unwrap();
             if got_manual_request || response.document.is_some() {
                 self.set_result(response, epoch);
