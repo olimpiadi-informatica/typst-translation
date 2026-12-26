@@ -91,9 +91,19 @@ test.describe('Admin Tasks & AdminEditTaskPage', () => {
       page.getByRole('heading', { name: `Admin Edit: ${seed.taskName}` }),
     ).toBeVisible();
 
-    // Wait for initial Typst compilation to produce an SVG preview page.
-    const previewSvg = page.locator('.page-svg-container svg').first();
-    await expect(previewSvg).toBeVisible({ timeout: 25_000 });
+    // Wait for initial Typst compilation to produce a Blob SVG preview page.
+    const previewImg = page
+      .locator('.page-svg-container img[src^="blob:"]')
+      .first();
+    await expect(previewImg).toBeVisible({ timeout: 25_000 });
+    await expect
+      .poll(() =>
+        previewImg.evaluate(
+          (el: HTMLImageElement) => el.complete && el.naturalWidth > 0,
+        ),
+      )
+      .toBe(true);
+    await expect(page.getByText('1 page', { exact: true })).toBeVisible();
     await expect(page.getByText('Saved', { exact: true })).toBeVisible();
 
     // Switch to helper.typ and verify content loads.
@@ -121,14 +131,30 @@ test.describe('Admin Tasks & AdminEditTaskPage', () => {
     await expect(page.locator('.badge-error', { hasText: 'Error' })).toBeVisible({
       timeout: 15_000,
     });
+    // Last good preview stays visible while error badge is shown; Messages tab shows file path.
+    await expect(previewImg).toBeVisible();
+    await page.getByRole('button', { name: /Messages/ }).click();
+    await expect(
+      page
+        .locator('code', { hasText: /alpha\/statement\/statement\.typ L\d+:C\d+/ })
+        .first(),
+    ).toBeVisible();
 
     // Fix syntax error and replace with valid Typst line.
+    await cmContent.click();
     await page.keyboard.press('Control+z');
     await page.keyboard.type('\nEdited admin paragraph.');
     await expect(page.locator('.badge-error')).toHaveCount(0, {
       timeout: 15_000,
     });
-    await expect(previewSvg).toBeVisible();
+    await expect(previewImg).toBeVisible();
+    await expect
+      .poll(() =>
+        previewImg.evaluate(
+          (el: HTMLImageElement) => el.complete && el.naturalWidth > 0,
+        ),
+      )
+      .toBe(true);
 
     // Save all modified files via button.
     await page.getByRole('button', { name: 'Save All' }).click();
@@ -137,7 +163,9 @@ test.describe('Admin Tasks & AdminEditTaskPage', () => {
 
     // Reload and confirm both edited files persisted.
     await page.reload();
-    await expect(page.locator('.page-svg-container svg').first()).toBeVisible({
+    await expect(
+      page.locator('.page-svg-container img[src^="blob:"]').first(),
+    ).toBeVisible({
       timeout: 25_000,
     });
     await expect(page.locator('.cm-content').first()).toContainText(

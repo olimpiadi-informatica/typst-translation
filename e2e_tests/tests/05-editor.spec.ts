@@ -16,8 +16,25 @@ test.describe('Translation Editor, Typst Preview, Gemini, Reset & Compare', () =
     ).toBeVisible();
 
     // Starts read-only until Edit is clicked; preview compiles automatically.
-    const previewSvg = page.locator('.page-svg-container svg').first();
-    await expect(previewSvg).toBeVisible({ timeout: 25_000 });
+    const previewImg = page
+      .locator('.page-svg-container img[src^="blob:"]')
+      .first();
+    await expect(previewImg).toBeVisible({ timeout: 25_000 });
+    await expect
+      .poll(() =>
+        previewImg.evaluate(
+          (el: HTMLImageElement) => el.complete && el.naturalWidth > 0,
+        ),
+      )
+      .toBe(true);
+    await expect(page.getByText('1 page', { exact: true })).toBeVisible();
+
+    // Zoom controls update and reset zoom percentage.
+    await expect(page.getByRole('button', { name: '100%' })).toBeVisible();
+    await page.getByRole('button', { name: 'Zoom in' }).click();
+    await expect(page.getByRole('button', { name: '125%' })).toBeVisible();
+    await page.getByRole('button', { name: '125%' }).click();
+    await expect(page.getByRole('button', { name: '100%' })).toBeVisible();
 
     // Acquire edit lock.
     await page.getByRole('button', { name: 'Edit', exact: true }).click();
@@ -37,7 +54,7 @@ test.describe('Translation Editor, Typst Preview, Gemini, Reset & Compare', () =
 
     // Reloading preserves the edit lock (same tab session_token) and saved content.
     await page.reload();
-    await expect(previewSvg).toBeVisible({ timeout: 25_000 });
+    await expect(previewImg).toBeVisible({ timeout: 25_000 });
     await expect(page.getByText('Saved', { exact: true })).toBeVisible();
     await expect(page.locator('.cm-content').first()).toContainText(
       'Translated Italian paragraph.',
@@ -122,7 +139,9 @@ test.describe('Translation Editor, Typst Preview, Gemini, Reset & Compare', () =
     await expect(
       page.getByRole('heading', { name: 'Task: alpha - Lang: en_ISC' }),
     ).toBeVisible();
-    await expect(page.locator('.page-svg-container svg').first()).toBeVisible({
+    await expect(
+      page.locator('.page-svg-container img[src^="blob:"]').first(),
+    ).toBeVisible({
       timeout: 25_000,
     });
     await expect(page.getByRole('button', { name: 'Edit' })).toHaveCount(0);

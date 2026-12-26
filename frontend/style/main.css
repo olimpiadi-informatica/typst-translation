@@ -22,9 +22,3 @@ body {
   width: 100%;
   height: 100%;
 }
-
-.page-svg-container svg {
-  width: 100%;
-  height: auto;
-  display: block;
-}
