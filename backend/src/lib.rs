@@ -1,15 +1,17 @@
+use std::str::FromStr;
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::Router;
 use axum::extract::DefaultBodyLimit;
-use axum::routing::{get, post};
+use axum::routing::{any, get, post};
 use color_eyre::eyre::Result;
 use common::typst_packages::TypstPackagePayload;
 use dashmap::DashMap;
 use logging::trace_requests;
 use reqwest::Client;
 use sqlx::SqlitePool;
-use sqlx::sqlite::SqlitePoolOptions;
+use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
 use tower_http::services::{ServeDir, ServeFile};
 
 pub mod api_handlers;
@@ -29,7 +31,42 @@ pub struct AppState {
     db: SqlitePool,
     config: AppConfig,
     reqwest: Client,
-    typst_packages: Arc<DashMap<TypstPackagePayload, Vec<u8>>>,
+    typst_packages: Arc<DashMap<TypstPackagePayload, axum::body::Bytes>>,
+}
+
+fn is_sqlite_busy(err: &sqlx::Error) -> bool {
+    let sqlx::Error::Database(db_err) = err else {
+        return false;
+    };
+    db_err
+        .code()
+        .and_then(|c| c.parse::<i32>().ok())
+        .is_some_and(|code| matches!(code & 0xff, 5 | 6))
+}
+
+pub async fn begin_immediate(
+    db: &SqlitePool,
+) -> std::result::Result<sqlx::Transaction<'static, sqlx::Sqlite>, common::error::Error> {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    let mut delay_ms = 5u64;
+    loop {
+        match db.begin_with("BEGIN IMMEDIATE").await {
+            Ok(tx) => return Ok(tx),
+            Err(err) if is_sqlite_busy(&err) => {
+                let now = tokio::time::Instant::now();
+                if now >= deadline {
+                    tracing::warn!(error = ?err, "Timed out waiting for SQLite write lock");
+                    return Err(common::error::Error::InternalServerError(
+                        "Timed out waiting for database write lock".to_string(),
+                    ));
+                }
+                let sleep_dur = Duration::from_millis(delay_ms).min(deadline - now);
+                tokio::time::sleep(sleep_dur).await;
+                delay_ms = (delay_ms * 2).min(100);
+            }
+            Err(err) => return Err(err.into()),
+        }
+    }
 }
 
 impl AppState {
@@ -37,7 +74,12 @@ impl AppState {
         Ok(Self {
             db,
             config,
-            reqwest: Client::new(),
+            reqwest: Client::builder()
+                .https_only(true)
+                .connect_timeout(Duration::from_secs(10))
+                .tcp_keepalive(Some(Duration::from_secs(60)))
+                .timeout(Duration::from_secs(1200))
+                .build()?,
             typst_packages: Arc::new(DashMap::new()),
         })
     }
@@ -49,17 +91,7 @@ impl AppState {
     pub async fn begin_immediate(
         &self,
     ) -> std::result::Result<sqlx::Transaction<'static, sqlx::Sqlite>, common::error::Error> {
-        let mut delay_ms = 5u64;
-        for _ in 0..50 {
-            if let Some(tx) = self.db.try_begin_with("BEGIN IMMEDIATE").await? {
-                return Ok(tx);
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
-            delay_ms = (delay_ms * 2).min(100);
-        }
-        Err(common::error::Error::InternalServerError(
-            "Timed out waiting for database write lock".to_string(),
-        ))
+        begin_immediate(&self.db).await
     }
 
     pub fn config(&self) -> &AppConfig {
@@ -79,129 +111,136 @@ impl AppState {
     }
 
     pub fn app(self) -> Router {
-        Router::new()
-            .route("/api/login", post(auth::login))
-            .route("/api/admin/login", post(auth::admin_login))
-            .route("/api/staff/login", post(auth::staff_login))
-            .route("/api/whoami", post(auth::whoami))
-            .route("/api/logout", post(auth::logout))
+        let api_router = Router::new()
+            .route("/login", post(auth::login))
+            .route("/admin/login", post(auth::admin_login))
+            .route("/staff/login", post(auth::staff_login))
+            .route("/whoami", post(auth::whoami))
+            .route("/logout", post(auth::logout))
             .route(
-                "/api/user/contestants_with_languages",
+                "/user/contestants_with_languages",
                 post(api_handlers::languages::get_user_contestants),
             )
             .route(
-                "/api/user/assign_language_to_contestant",
+                "/user/assign_language_to_contestant",
                 post(api_handlers::languages::assign_language_to_contestant),
             )
             .route(
-                "/api/user/toggle_language_public_status",
+                "/user/toggle_language_public_status",
                 post(api_handlers::languages::toggle_language_public_status),
             )
             .route(
-                "/api/user/all_languages",
+                "/user/all_languages",
                 get(api_handlers::languages::get_all_languages),
             )
             .route(
-                "/api/user/translation_status",
+                "/user/translation_status",
                 get(api_handlers::user::get_user_translation_status),
             )
             .route(
-                "/api/user/finalize_translation",
+                "/user/finalize_translation",
                 post(api_handlers::user::finalize_translation),
             )
             .route(
-                "/api/user/set_translation_session_token",
+                "/user/set_translation_session_token",
                 post(api_handlers::user::set_translation_session_token),
             )
-            .route("/api/get_ai_translation", post(gemini::get_ai_translation))
+            .route("/get_ai_translation", post(gemini::get_ai_translation))
             .route(
-                "/api/tasks/{task_id}/statement_versions/latest",
+                "/tasks/{task_id}/statement_versions/latest",
                 get(api_handlers::statement_versions::get_latest_statement_version),
             )
             .route(
-                "/api/statement_version/{version_id}",
+                "/statement_version/{version_id}",
                 get(api_handlers::statement_versions::get_statement_version),
             )
             .route(
-                "/api/tasks/{task_id}/statement_versions/all",
+                "/tasks/{task_id}/statement_versions/all",
                 get(api_handlers::statement_versions::get_all_statement_versions),
             )
             .route(
-                "/api/update_translation",
+                "/update_translation",
                 post(api_handlers::task::update_translation),
             )
+            .route("/tasks/{task_id}", get(api_handlers::task::get_task_by_id))
             .route(
-                "/api/tasks/{task_id}",
-                get(api_handlers::task::get_task_by_id),
-            )
-            .route(
-                "/api/tasks/import",
+                "/tasks/import",
                 post(api_handlers::task::import_task)
                     .layer(DefaultBodyLimit::max(1024 * 1024 * 1024)),
             )
             .route(
-                "/api/languages/{language_id}",
+                "/languages/{language_id}",
                 get(api_handlers::languages::get_language_by_id),
             )
             .route(
-                "/api/typst_packages",
+                "/typst_packages",
                 post(api_handlers::typst_packages::get_typst_package),
             )
             .route(
-                "/api/admin/users/overview",
+                "/admin/users/overview",
                 get(api_handlers::admin::get_users_overview),
             )
             .route(
-                "/api/admin/users/set_budget",
+                "/admin/users/set_budget",
                 post(api_handlers::admin::set_user_budget),
             )
             .route(
-                "/api/admin/users/set_all_budgets",
+                "/admin/users/set_all_budgets",
                 post(api_handlers::admin::set_all_users_budget),
             )
             .route(
-                "/api/admin/users/toggle_contest_finalization",
+                "/admin/users/toggle_contest_finalization",
                 post(api_handlers::admin::toggle_user_contest_finalization),
             )
             .route(
-                "/api/admin/users/add_language",
+                "/admin/users/add_language",
                 post(api_handlers::admin::add_user_language),
             )
             .route(
-                "/api/admin/users/impersonate",
+                "/admin/users/impersonate",
                 post(api_handlers::admin::impersonate_user),
             )
             .route(
-                "/api/admin/users/update_passwords",
+                "/admin/users/update_passwords",
                 post(api_handlers::admin::update_passwords_jsonl),
             )
             .route(
-                "/api/admin/users/import",
+                "/admin/users/import",
                 post(api_handlers::admin::import_users),
             )
             .route(
-                "/api/admin/export/translations/{contest_id}",
+                "/admin/export/translations/{contest_id}",
                 get(api_handlers::admin::export_translations),
             )
             .route(
-                "/api/admin/update_task_files",
+                "/admin/update_task_files",
                 post(api_handlers::admin::update_task_files)
                     .layer(DefaultBodyLimit::max(1024 * 1024 * 1024)),
             )
             .route(
-                "/api/admin/create_contest",
+                "/admin/create_contest",
                 post(api_handlers::admin::create_contest),
             )
             .route(
-                "/api/admin/contest/contestant/print_status",
+                "/admin/contest/contestant/print_status",
                 post(api_handlers::admin::update_contestant_print_status),
             )
             .route(
-                "/api/admin/contestant/update",
+                "/admin/contestant/update",
                 post(api_handlers::admin::update_contestant),
             )
-            .route("/api/all", get(api_handlers::contest::all))
-            .route("/files/{hash}/{filename}", get(file_storage::get_file))
+            .route("/all", get(api_handlers::contest::all))
+            .fallback(|| async { common::error::Error::NotFound });
+
+        let files_router = Router::new()
+            .route("/{hash}/{filename}", get(file_storage::get_file))
+            .fallback(|| async { common::error::Error::NotFound });
+
+        Router::new()
+            .nest("/api", api_router)
+            .route("/api/", any(|| async { common::error::Error::NotFound }))
+            .nest("/files", files_router)
+            .route("/files/", any(|| async { common::error::Error::NotFound }))
             .fallback_service(
                 ServeDir::new("dist")
                     .precompressed_br()
@@ -221,7 +260,12 @@ pub async fn init() -> Result<SqlitePool> {
     init_logging();
     let database_url = std::env::var("DATABASE_URL").unwrap_or("./db.sqlite".to_string());
 
-    let db = SqlitePoolOptions::new().connect(&database_url).await?;
+    let connect_options = SqliteConnectOptions::from_str(&database_url)?
+        .journal_mode(SqliteJournalMode::Wal)
+        .busy_timeout(Duration::from_secs(5));
+    let db = SqlitePoolOptions::new()
+        .connect_with(connect_options)
+        .await?;
 
     sqlx::migrate!().run(&db).await?;
 

@@ -30,7 +30,6 @@ tower-http = { version = "0.7.1", features = ["fs"] }
 toml = "1.2.3"
 derive_more = { version = "2.1.1", features = ["deref", "deref_mut"] }
 zip = "9.10.1"
-tempfile = "3.27.0"
 dashmap = "6.2.1"
 reqwest = { version = "0.13.5", features = ["json"] }
 serde_json = "1.0.157"

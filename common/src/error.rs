@@ -67,7 +67,7 @@ impl From<std::io::Error> for Error {
 #[cfg(feature = "server-side")]
 impl From<zip::result::ZipError> for Error {
     fn from(err: zip::result::ZipError) -> Self {
-        tracing::warn!(error = ?err, "I/O error");
+        tracing::warn!(error = ?err, "ZIP error");
         Error::InvalidInput(format!("{err}"))
     }
 }
