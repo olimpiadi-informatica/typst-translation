@@ -15,22 +15,30 @@ pub fn PasswordLoginPage(
     button_class: &'static str,
 ) -> impl IntoView {
     let password = RwSignal::new("".to_string());
+    let submitting = RwSignal::new(false);
+    let user_context = expect_context::<ExtUserContext>();
 
     let do_login = move || {
+        if submitting.get_untracked() {
+            return;
+        }
+        submitting.set(true);
         spawn_local_scoped(async move {
             let params = password.get_untracked();
-
-            match api_post(endpoint, &params).await {
-                Ok(()) => {}
+            let res = api_post::<_, ()>(endpoint, &params).await;
+            if submitting.is_disposed() {
+                return;
+            }
+            match res {
+                Ok(()) => {
+                    show_success!("Login successful");
+                    user_context.refresh_async().await;
+                }
                 Err(e) => {
                     show_error!("Login failed: {e}");
-                    return;
                 }
             }
-
-            show_success!("Login successful");
-            let user_context = expect_context::<ExtUserContext>();
-            user_context.refetch();
+            let _ = submitting.try_set(false);
         });
     };
 
@@ -48,13 +56,14 @@ pub fn PasswordLoginPage(
                             placeholder=format!("{} Password", title)
                             class="input input-bordered w-full"
                             autocomplete="current-password"
+                            disabled=submitting
                             on:input=move |ev| password.set(event_target_value(&ev))
                             prop:value=password
                             required
                         />
                     </fieldset>
                     <div class="card-actions justify-end mt-6">
-                        <button type="submit" class=button_class>
+                        <button type="submit" class=button_class disabled=submitting>
                             "Login"
                         </button>
                     </div>
@@ -68,25 +77,33 @@ pub fn PasswordLoginPage(
 pub fn UserLoginPage() -> impl IntoView {
     let username = RwSignal::new("".to_string());
     let password = RwSignal::new("".to_string());
+    let submitting = RwSignal::new(false);
+    let user_context = expect_context::<ExtUserContext>();
 
     let do_login = move || {
+        if submitting.get_untracked() {
+            return;
+        }
+        submitting.set(true);
         spawn_local_scoped(async move {
             let params = LoginParams {
                 username: username.get_untracked(),
                 password: password.get_untracked(),
             };
-
-            match api_post("/api/login", &params).await {
-                Ok(()) => {}
+            let res = api_post::<_, ()>("/api/login", &params).await;
+            if submitting.is_disposed() {
+                return;
+            }
+            match res {
+                Ok(()) => {
+                    show_success!("Login successful");
+                    user_context.refresh_async().await;
+                }
                 Err(e) => {
                     show_error!("Login failed: {e}");
-                    return;
                 }
             }
-
-            show_success!("Login successful");
-            let user_context = expect_context::<ExtUserContext>();
-            user_context.refetch();
+            let _ = submitting.try_set(false);
         });
     };
 
@@ -104,6 +121,7 @@ pub fn UserLoginPage() -> impl IntoView {
                             placeholder="Username"
                             class="input input-bordered w-full"
                             autocomplete="username"
+                            disabled=submitting
                             on:input=move |ev| username.set(event_target_value(&ev))
                             prop:value=username
                             required
@@ -116,13 +134,14 @@ pub fn UserLoginPage() -> impl IntoView {
                             placeholder="Password"
                             class="input input-bordered w-full"
                             autocomplete="current-password"
+                            disabled=submitting
                             on:input=move |ev| password.set(event_target_value(&ev))
                             prop:value=password
                             required
                         />
                     </fieldset>
                     <div class="card-actions justify-end mt-6">
-                        <button type="submit" class="btn btn-primary w-full">
+                        <button type="submit" class="btn btn-primary w-full" disabled=submitting>
                             "Login"
                         </button>
                     </div>

@@ -14,28 +14,33 @@ pub fn Header(
     #[prop(optional, into)] title: Option<Signal<String>>,
     #[prop(optional)] tabs: Option<AnyView>,
 ) -> impl IntoView {
-    let owner = Owner::current().unwrap();
-    let do_logout = move |_| {
-        owner.with(move || {
-            spawn_local_scoped(async move {
-                match api_post("/api/logout", &()).await {
-                    Ok(()) => {}
-                    Err(e) => {
-                        show_error!("Failed to logout: {e}");
-                        return;
-                    }
-                }
-
-                show_success!("Logout successful");
-                let user_context = expect_context::<ExtUserContext>();
-                user_context.refetch();
-                let navigate = use_navigate();
-                navigate("/", Default::default());
-            })
-        })
-    };
-
     let user_context = expect_context::<ExtUserContext>();
+    let navigate = use_navigate();
+    let logging_out = RwSignal::new(false);
+    let do_logout = move |_| {
+        if logging_out.get_untracked() {
+            return;
+        }
+        logging_out.set(true);
+        let navigate = navigate.clone();
+        spawn_local_scoped(async move {
+            let res = api_post::<_, ()>("/api/logout", &()).await;
+            if logging_out.is_disposed() {
+                return;
+            }
+            match res {
+                Ok(()) => {
+                    show_success!("Logout successful");
+                    user_context.clear();
+                    navigate("/", Default::default());
+                }
+                Err(e) => {
+                    show_error!("Failed to logout: {e}");
+                    let _ = logging_out.try_set(false);
+                }
+            }
+        });
+    };
     let color_mode = expect_context::<Signal<ColorMode>>();
     let set_color_mode = expect_context::<WriteSignal<ColorMode>>();
     let toggle_color_mode = move |_| {
@@ -92,7 +97,7 @@ pub fn Header(
                             }}
                         </code>
                     </Show>
-                    <button class="btn btn-primary btn-sm" on:click=do_logout>
+                    <button class="btn btn-primary btn-sm" disabled=logging_out on:click=do_logout>
                         "Logout"
                     </button>
                 </div>

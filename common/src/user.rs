@@ -10,7 +10,7 @@ pub struct User {
     pub tokens_used: i64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExtUser {
     pub user: Option<User>,
     pub is_admin: bool,

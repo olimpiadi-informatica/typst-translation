@@ -15,3 +15,7 @@ pub fn get_session_token() -> String {
         Err(e) => panic!("Failed to access session storage: {}", e),
     }
 }
+
+pub fn clear_session_token() {
+    SessionStorage::delete(SESSION_TOKEN_KEY);
+}

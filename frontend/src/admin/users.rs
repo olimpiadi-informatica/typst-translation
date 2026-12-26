@@ -52,6 +52,9 @@ pub fn AdminUsersPage() -> impl IntoView {
                 Ok(()) => {
                     show_success!("Passwords updated.");
                     users_resource.refetch();
+                    if user_context.is_impersonating_untracked() {
+                        user_context.refresh();
+                    }
                     set_jsonl_content.set(String::new());
                 }
                 Err(e) => {
@@ -434,7 +437,7 @@ fn UserRow(
             .await
             {
                 Ok(()) => {
-                    user_context.refetch();
+                    user_context.refresh();
                     show_success!("Now impersonating this user.");
                 }
                 Err(e) => {

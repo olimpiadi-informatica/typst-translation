@@ -51,8 +51,16 @@ test.describe('Auth, roles, routing & impersonation', () => {
     await expect(page.getByRole('heading', { name: 'Contestants' })).toBeVisible();
     await expect(page.getByText('Alice One')).toBeVisible();
 
+    await page.evaluate(() => {
+      window.sessionStorage.setItem('session_token', '"stale-token"');
+    });
     await page.getByRole('button', { name: 'Logout' }).click();
     await expect(page.getByPlaceholder('Username')).toBeVisible();
+    await expect
+      .poll(() =>
+        page.evaluate(() => window.sessionStorage.getItem('session_token')),
+      )
+      .toBeNull();
 
     await page.reload();
     await expect(page.getByPlaceholder('Username')).toBeVisible();
@@ -140,15 +148,20 @@ test.describe('Auth, roles, routing & impersonation', () => {
       await expect(page.getByText('Passwords updated.')).toBeVisible();
       await expect(page.getByText('alice-new-password')).toBeVisible();
 
-      // Admin session survives stale impersonated login_epoch, while impersonation clears.
+      // Impersonation clears immediately without reload while admin stays logged in.
+      await expect(page.getByText('Impersonating:')).toHaveCount(0);
       await page.reload();
       await expect(
         page.getByRole('heading', { name: 'Users Overview' }),
       ).toBeVisible();
       await expect(page.getByText('Impersonating:')).toHaveCount(0);
 
-      // Alice's old session is invalidated on reload.
-      await userPage.reload();
+      // Alice's old session clears immediately on 401 LoginInvalidated without reloading.
+      await userPage
+        .locator('.card', { hasText: 'Languages' })
+        .locator('input[type="checkbox"]')
+        .first()
+        .click();
       await expect(userPage.getByPlaceholder('Username')).toBeVisible();
 
       // New password works for alice.
