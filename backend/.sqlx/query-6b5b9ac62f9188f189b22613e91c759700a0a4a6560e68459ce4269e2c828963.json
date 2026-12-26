@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO statement_versions (task_id, content_manifest) VALUES (?, ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "6b5b9ac62f9188f189b22613e91c759700a0a4a6560e68459ce4269e2c828963"
+}

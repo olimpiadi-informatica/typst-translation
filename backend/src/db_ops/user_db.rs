@@ -28,34 +28,6 @@ where
     Ok(user)
 }
 
-pub async fn insert<'e, E>(user: &mut User, executor: E) -> Result<(), Error>
-where
-    E: Executor<'e, Database = Sqlite>,
-{
-    let row = sqlx::query!(
-        r###"
-        INSERT INTO users (
-            username,
-            password,
-            login_epoch,
-            automatic_translation_budget,
-            tokens_used
-        )
-        VALUES (?, ?, ?, ?, ?)
-        RETURNING id
-        "###,
-        user.username,
-        user.password,
-        user.login_epoch,
-        user.automatic_translation_budget,
-        user.tokens_used,
-    )
-    .fetch_one(executor)
-    .await?;
-    user.id = row.id;
-    Ok(())
-}
-
 pub async fn update<'e, E>(user: &User, executor: E) -> Result<(), Error>
 where
     E: Executor<'e, Database = Sqlite>,
@@ -81,16 +53,6 @@ where
     )
     .execute(executor)
     .await?;
-    Ok(())
-}
-
-pub async fn delete<'e, E>(executor: E, id: i64) -> Result<(), Error>
-where
-    E: Executor<'e, Database = Sqlite>,
-{
-    sqlx::query!("DELETE FROM users WHERE id = ?", id)
-        .execute(executor)
-        .await?;
     Ok(())
 }
 

@@ -5,8 +5,6 @@ use uuid::Uuid;
 pub enum ToastKind {
     Success,
     Error,
-    // Info,
-    // Warning,
 }
 
 #[derive(Clone, Debug, PartialEq)]

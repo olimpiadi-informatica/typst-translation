@@ -6,7 +6,7 @@ use std::sync::Mutex;
 
 use common::fonts::embedded_font_files;
 use common::typst_packages::TypstPackagePayload;
-use futures_util::{SinkExt, StreamExt};
+use futures::{SinkExt, StreamExt};
 use gloo_worker::reactor::{ReactorScope, reactor};
 use serde::{Deserialize, Serialize};
 use tar::Archive;

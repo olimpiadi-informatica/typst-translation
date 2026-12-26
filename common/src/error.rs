@@ -16,26 +16,10 @@ pub enum Error {
     NotFound,
     #[error("Invalid input: {0}")]
     InvalidInput(String),
-    #[error("Unauthorized")]
-    Unauthorized,
     #[error("Translation budget exhausted")]
     TranslationBudgetExhausted,
     #[error("Internal server error: {0}")]
     InternalServerError(String),
-    #[error("Other error: {0}")]
-    Other(String),
-}
-
-impl From<String> for Error {
-    fn from(value: String) -> Self {
-        Error::Other(value)
-    }
-}
-
-impl From<&str> for Error {
-    fn from(value: &str) -> Self {
-        Error::Other(value.to_string())
-    }
 }
 
 #[cfg(feature = "server-side")]
@@ -49,7 +33,6 @@ impl axum::response::IntoResponse for Error {
             Error::Forbidden => StatusCode::FORBIDDEN,
             Error::NotFound => StatusCode::NOT_FOUND,
             Error::InvalidInput(_) => StatusCode::BAD_REQUEST,
-            Error::Unauthorized => StatusCode::UNAUTHORIZED,
             _ => StatusCode::INTERNAL_SERVER_ERROR,
         };
 

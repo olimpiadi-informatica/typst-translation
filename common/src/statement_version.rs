@@ -13,6 +13,5 @@ pub struct StatementVersion {
     pub content_manifest: Json<HashMap<String, String>>,
     #[cfg(not(feature = "server-side"))]
     pub content_manifest: HashMap<String, String>,
-    pub is_live: bool,
     pub created_at: NaiveDateTime,
 }

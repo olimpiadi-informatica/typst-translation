@@ -11,7 +11,6 @@ use common::admin::{
 use common::contest::Contest;
 use common::error::Error;
 use common::language::Language;
-use common::statement_version::StatementVersion;
 use serde::Deserialize;
 
 use crate::AppState;
@@ -359,15 +358,7 @@ pub async fn update_task_files(
             .insert(file_path, content_hash);
     }
 
-    let mut new_version = StatementVersion {
-        id: 0,
-        task_id: payload.task_id,
-        content_manifest: latest_version.content_manifest,
-        is_live: true,
-        created_at: chrono::Utc::now().naive_utc(),
-    };
-
-    statement_version_db::insert(pool, &mut new_version).await?;
+    statement_version_db::insert(pool, payload.task_id, &latest_version.content_manifest).await?;
 
     Ok(Json(()))
 }

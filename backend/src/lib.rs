@@ -90,14 +90,6 @@ impl AppState {
                 post(api_handlers::languages::get_user_contestants),
             )
             .route(
-                "/api/user/translation_languages",
-                post(api_handlers::languages::get_user_translation_languages),
-            )
-            .route(
-                "/api/user/available_languages",
-                post(api_handlers::languages::get_available_languages),
-            )
-            .route(
                 "/api/user/assign_language_to_contestant",
                 post(api_handlers::languages::assign_language_to_contestant),
             )
@@ -154,10 +146,6 @@ impl AppState {
             .route(
                 "/api/typst_packages",
                 post(api_handlers::typst_packages::get_typst_package),
-            )
-            .route(
-                "/api/contests/get_all",
-                get(api_handlers::contest::get_all_contests),
             )
             .route(
                 "/api/admin/users/overview",

@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_channel::{Receiver, Sender, bounded};
-use futures_util::StreamExt;
+use futures::StreamExt;
 use gloo_timers::future::sleep;
 use gloo_worker::Spawnable;
 use leptos::prelude::*;

@@ -18,24 +18,6 @@ pub async fn get_user_contestants(
     ))
 }
 
-pub async fn get_user_translation_languages(
-    State(app_state): State<AppState>,
-    user: AuthUser,
-) -> Result<Json<Vec<Language>>, Error> {
-    let pool = app_state.db();
-    let languages = language_db::get_user_owned_languages(pool, user.id).await?;
-    Ok(Json(languages))
-}
-
-pub async fn get_available_languages(
-    State(app_state): State<AppState>,
-    user: AuthUser,
-) -> Result<Json<Vec<Language>>, Error> {
-    let pool = app_state.db();
-    let languages = language_db::get_available_languages(pool, user.id).await?;
-    Ok(Json(languages))
-}
-
 pub async fn get_all_languages(
     State(app_state): State<AppState>,
     _user: AuthAny,

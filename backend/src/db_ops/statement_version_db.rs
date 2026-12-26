@@ -19,7 +19,6 @@ where
             id,
             task_id,
             content_manifest as "content_manifest: Json<HashMap<String, String>>",
-            is_live,
             created_at
         FROM statement_versions
         WHERE task_id = ?
@@ -47,7 +46,6 @@ where
             id,
             task_id,
             content_manifest as "content_manifest: Json<HashMap<String, String>>",
-            is_live,
             created_at
         FROM statement_versions
         WHERE task_id = ?
@@ -70,7 +68,6 @@ where
             id,
             task_id,
             content_manifest as "content_manifest: Json<HashMap<String, String>>",
-            is_live,
             created_at
         FROM statement_versions
         WHERE id = ?
@@ -83,19 +80,21 @@ where
     .ok_or(Error::NotFound)
 }
 
-pub async fn insert<'e, E>(executor: E, version: &mut StatementVersion) -> Result<(), Error>
+pub async fn insert<'e, E>(
+    executor: E,
+    task_id: i64,
+    content_manifest: &HashMap<String, String>,
+) -> Result<i64, Error>
 where
     E: Executor<'e, Database = Sqlite>,
 {
-    let content_manifest = Json(&version.content_manifest);
+    let content_manifest = Json(content_manifest);
     let res = sqlx::query!(
-        "INSERT INTO statement_versions (task_id, content_manifest, is_live) VALUES (?, ?, ?)",
-        version.task_id,
-        content_manifest,
-        version.is_live
+        "INSERT INTO statement_versions (task_id, content_manifest) VALUES (?, ?)",
+        task_id,
+        content_manifest
     )
     .execute(executor)
     .await?;
-    version.id = res.last_insert_rowid();
-    Ok(())
+    Ok(res.last_insert_rowid())
 }

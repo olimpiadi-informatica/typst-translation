@@ -26,40 +26,6 @@ where
     Ok(())
 }
 
-pub async fn update<'e, E>(language: &Language, executor: E) -> Result<(), Error>
-where
-    E: Executor<'e, Database = Sqlite>,
-{
-    sqlx::query!(
-        r###"
-        UPDATE languages
-        SET
-            code = ?,
-            user_id = ?,
-            public = ?
-        WHERE
-            id = ?
-        "###,
-        language.code,
-        language.user_id,
-        language.public,
-        language.id
-    )
-    .execute(executor)
-    .await?;
-    Ok(())
-}
-
-pub async fn delete<'e, E>(executor: E, id: i64) -> Result<(), Error>
-where
-    E: Executor<'e, Database = Sqlite>,
-{
-    sqlx::query!("DELETE FROM languages WHERE id = ?", id)
-        .execute(executor)
-        .await?;
-    Ok(())
-}
-
 pub async fn get_by_id<'e, E>(executor: E, id: i64) -> Result<Language, Error>
 where
     E: Executor<'e, Database = Sqlite>,
@@ -88,64 +54,6 @@ where
         ORDER BY
             id DESC
         "###
-    )
-    .fetch_all(executor)
-    .await?;
-    Ok(languages)
-}
-
-pub async fn get_available_languages<'e, E>(
-    executor: E,
-    user_id: i64,
-) -> Result<Vec<Language>, Error>
-where
-    E: Executor<'e, Database = Sqlite>,
-{
-    let languages = sqlx::query_as!(
-        Language,
-        r###"
-        SELECT
-            id,
-            code,
-            user_id,
-            public
-        FROM
-            languages
-        WHERE
-            public = TRUE OR user_id = ?
-        ORDER BY
-            id DESC
-        "###,
-        user_id
-    )
-    .fetch_all(executor)
-    .await?;
-    Ok(languages)
-}
-
-pub async fn get_user_owned_languages<'e, E>(
-    executor: E,
-    user_id: i64,
-) -> Result<Vec<Language>, Error>
-where
-    E: Executor<'e, Database = Sqlite>,
-{
-    let languages = sqlx::query_as!(
-        Language,
-        r###"
-        SELECT
-            id,
-            code,
-            user_id,
-            public
-        FROM
-            languages
-        WHERE
-            user_id = ?
-        ORDER BY
-            id DESC
-        "###,
-        user_id
     )
     .fetch_all(executor)
     .await?;

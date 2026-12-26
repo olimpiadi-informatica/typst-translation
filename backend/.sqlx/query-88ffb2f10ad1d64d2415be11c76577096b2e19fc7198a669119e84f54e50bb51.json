@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "\n        SELECT\n            id,\n            task_id,\n            content_manifest as \"content_manifest: Json<HashMap<String, String>>\",\n            is_live,\n            created_at\n        FROM statement_versions\n        WHERE task_id = ?\n        ORDER BY created_at DESC\n        LIMIT 1\n        ",
+  "query": "\n        SELECT\n            id,\n            task_id,\n            content_manifest as \"content_manifest: Json<HashMap<String, String>>\",\n            created_at\n        FROM statement_versions\n        WHERE task_id = ?\n        ORDER BY created_at DESC\n        LIMIT 1\n        ",
   "describe": {
     "columns": [
       {
@@ -37,19 +37,8 @@
         }
       },
       {
-        "name": "is_live",
-        "ordinal": 3,
-        "type_info": "Bool",
-        "origin": {
-          "Table": {
-            "table": "statement_versions",
-            "name": "is_live"
-          }
-        }
-      },
-      {
         "name": "created_at",
-        "ordinal": 4,
+        "ordinal": 3,
         "type_info": "Datetime",
         "origin": {
           "Table": {
@@ -66,9 +55,8 @@
       false,
       false,
       false,
-      false,
       false
     ]
   },
-  "hash": "8ff161038b926a5a100326cad51e2ad48a53929d9d94aef0bc43f13eaf80a6a2"
+  "hash": "88ffb2f10ad1d64d2415be11c76577096b2e19fc7198a669119e84f54e50bb51"
 }

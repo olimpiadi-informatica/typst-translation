@@ -123,12 +123,11 @@ pub async fn import_task(
 
     query!(
         r#"
-        INSERT INTO statement_versions(task_id, content_manifest, is_live, created_at)
-        VALUES (?, ?, ?, ?)
+        INSERT INTO statement_versions(task_id, content_manifest, created_at)
+        VALUES (?, ?, ?)
         "#,
         task_id,
         content_manifest,
-        true,
         date
     )
     .execute(&mut *tx)

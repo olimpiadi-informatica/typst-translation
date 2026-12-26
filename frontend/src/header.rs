@@ -13,7 +13,6 @@ pub fn Header(
     #[prop(optional, into)] left_action: Option<AnyView>,
     #[prop(optional, into)] title: Option<Signal<String>>,
     #[prop(optional)] tabs: Option<AnyView>,
-    #[prop(optional)] children: Option<Children>,
 ) -> impl IntoView {
     let owner = Owner::current().unwrap();
     let do_logout = move |_| {
@@ -69,7 +68,7 @@ pub fn Header(
                     }
                 })}
             <div class="order-2 sm:order-3 flex flex-wrap items-center gap-2 sm:gap-3 ml-auto sm:ml-0">
-                {children.map(|c| c())} <div class="flex items-center gap-2 shrink-0">
+                <div class="flex items-center gap-2 shrink-0">
                     <button
                         type="button"
                         class="btn btn-ghost btn-sm btn-square"
