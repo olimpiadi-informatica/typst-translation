@@ -47,7 +47,8 @@ pub async fn update_translation(
         ));
     }
 
-    let content_hash = save_file(&req.content).await?;
+    let content = common::normalize_utf8_newlines(req.content);
+    let content_hash = save_file(&content).await?;
 
     sqlx::query!(
         "UPDATE translations SET content_hash = ? WHERE id = ?",

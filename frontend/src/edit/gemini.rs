@@ -35,9 +35,9 @@ pub fn Gemini(
                 prompt: prompt.get_untracked(),
                 model: model_val,
             };
-            match api_post("/api/get_ai_translation", &payload).await {
+            match api_post::<_, String>("/api/get_ai_translation", &payload).await {
                 Ok(tt) => {
-                    text.set(tt);
+                    text.set(common::normalize_newlines(&tt));
                     if let Some(dialog) = dialog_ref.get() {
                         dialog.close();
                     }

@@ -113,8 +113,12 @@ pub async fn import_task(
         };
         let mut data = vec![];
         entry.read_to_end(&mut data)?;
+        let file_name = name.to_string_lossy().to_string();
+        if file_name.to_ascii_lowercase().ends_with(".typ") {
+            data = common::normalize_utf8_newlines(data);
+        }
         let hash = save_file(&data).await?;
-        files.insert(name.to_string_lossy().to_string(), hash);
+        files.insert(file_name, hash);
     }
 
     let content_manifest = Json(files);

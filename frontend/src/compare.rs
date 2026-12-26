@@ -102,27 +102,25 @@ pub fn Compare() -> impl IntoView {
     });
 
     let first = Signal::derive(move || {
-        String::from_utf8_lossy(
+        common::normalize_newlines(&String::from_utf8_lossy(
             &statements
                 .read()
                 .as_ref()
                 .flatten()
                 .map(|x| x.0.clone())
                 .unwrap_or_default(),
-        )
-        .to_string()
+        ))
     });
 
     let second = Signal::derive(move || {
-        String::from_utf8_lossy(
+        common::normalize_newlines(&String::from_utf8_lossy(
             &statements
                 .read()
                 .as_ref()
                 .flatten()
                 .map(|x| x.1.clone())
                 .unwrap_or_default(),
-        )
-        .to_string()
+        ))
     });
 
     let color_mode = expect_context::<Signal<ColorMode>>();

@@ -22,6 +22,31 @@ use crate::header::Header;
 use crate::util::Icon;
 use crate::{show_error, show_success};
 
+fn is_editable_file(path: &str) -> bool {
+    let k_lower = path.to_lowercase();
+    let is_text = k_lower.ends_with(".typ")
+        || k_lower.ends_with(".txt")
+        || k_lower.ends_with(".rs")
+        || k_lower.ends_with(".py")
+        || k_lower.ends_with(".cpp")
+        || k_lower.ends_with(".sh")
+        || k_lower.ends_with(".yml")
+        || k_lower.ends_with(".yaml")
+        || k_lower.ends_with(".json")
+        || k_lower.ends_with(".md")
+        || k_lower.ends_with(".toml");
+    if is_text {
+        return true;
+    }
+
+    let filename = std::path::Path::new(path)
+        .file_name()
+        .and_then(|f| f.to_str())
+        .unwrap_or("")
+        .to_lowercase();
+    filename == "gen"
+}
+
 #[component]
 pub fn AdminEditTaskPage() -> impl IntoView {
     let params = use_params_map();
@@ -67,7 +92,10 @@ pub fn AdminEditTaskPage() -> impl IntoView {
             let value = value.clone();
             futures.push(async move {
                 let name = key.rsplit('/').next().unwrap_or(&key);
-                let content = file_get(&value, name).await?;
+                let mut content = file_get(&value, name).await?;
+                if key.to_ascii_lowercase().ends_with(".typ") {
+                    content = common::normalize_utf8_newlines(content);
+                }
                 Ok((key, content))
             });
         }
@@ -92,7 +120,8 @@ pub fn AdminEditTaskPage() -> impl IntoView {
             .map(|files| {
                 files
                     .into_iter()
-                    .map(|(k, v)| (k, String::from_utf8_lossy(&v).to_string()))
+                    .filter(|(k, _)| is_editable_file(k))
+                    .map(|(k, v)| (k, common::normalize_newlines(&String::from_utf8_lossy(&v))))
                     .collect::<HashMap<String, String>>()
             })
             .unwrap_or_default()
@@ -245,30 +274,7 @@ pub fn AdminEditTaskPage() -> impl IntoView {
             .map(|files| {
                 let mut keys: Vec<_> = files
                     .keys()
-                    .filter(|k| {
-                        let k_lower = k.to_lowercase();
-                        let is_text = k_lower.ends_with(".typ")
-                            || k_lower.ends_with(".txt")
-                            || k_lower.ends_with(".rs")
-                            || k_lower.ends_with(".py")
-                            || k_lower.ends_with(".cpp")
-                            || k_lower.ends_with(".sh")
-                            || k_lower.ends_with(".yml")
-                            || k_lower.ends_with(".yaml")
-                            || k_lower.ends_with(".json")
-                            || k_lower.ends_with(".md")
-                            || k_lower.ends_with(".toml");
-                        if is_text {
-                            return true;
-                        }
-
-                        let filename = std::path::Path::new(k)
-                            .file_name()
-                            .and_then(|f| f.to_str())
-                            .unwrap_or("")
-                            .to_lowercase();
-                        filename == "gen"
-                    })
+                    .filter(|k| is_editable_file(k))
                     .cloned()
                     .collect();
                 keys.sort();

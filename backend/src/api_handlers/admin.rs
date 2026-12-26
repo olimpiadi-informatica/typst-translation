@@ -351,7 +351,10 @@ pub async fn update_task_files(
         statement_version_db::get_latest_statement_version_by_task_id(pool, payload.task_id)
             .await?;
 
-    for (file_path, content) in payload.files {
+    for (file_path, mut content) in payload.files {
+        if file_path.to_ascii_lowercase().ends_with(".typ") {
+            content = common::normalize_utf8_newlines(content);
+        }
         let content_hash = save_file(&content).await?;
         latest_version
             .content_manifest

@@ -141,7 +141,7 @@ pub async fn get_ai_translation(
         .first()
         .and_then(|c| c.content.as_ref())
         .and_then(|c| c.parts.first())
-        .map(|p| p.text.clone())
+        .map(|p| common::normalize_newlines(&p.text))
         .ok_or_else(|| {
             Error::InternalServerError("Gemini returned an empty response".to_string())
         })?;

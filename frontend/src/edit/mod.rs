@@ -146,7 +146,10 @@ pub fn EditPage() -> impl IntoView {
             let value = value.clone();
             futures.push(async move {
                 let name = key.rsplit('/').next().unwrap_or(&key);
-                let content = file_get(&value, name).await?;
+                let mut content = file_get(&value, name).await?;
+                if key.to_ascii_lowercase().ends_with(".typ") {
+                    content = common::normalize_utf8_newlines(content);
+                }
                 Ok((key, content))
             });
         }
@@ -180,7 +183,7 @@ pub fn EditPage() -> impl IntoView {
         };
         files
             .get(statement_path.read().deref())
-            .map(|x| String::from_utf8_lossy(x).to_string())
+            .map(|x| common::normalize_newlines(&String::from_utf8_lossy(x)))
     });
 
     let orig_text = LocalResource::<Option<String>>::new(move || async move {
@@ -196,7 +199,9 @@ pub fn EditPage() -> impl IntoView {
             return isc_version.get();
         };
         match file_get(hash, "statement.typ").await {
-            Ok(content) => Some(String::from_utf8_lossy(&content).to_string()),
+            Ok(content) => Some(common::normalize_newlines(&String::from_utf8_lossy(
+                &content,
+            ))),
             Err(e) => {
                 show_error!("Failed to fetch original statement: {e}");
                 None
@@ -302,7 +307,7 @@ pub fn EditPage() -> impl IntoView {
             };
             match file_get(&hash, "statement.typ").await {
                 Ok(content) => {
-                    let new_text = String::from_utf8_lossy(&content).to_string();
+                    let new_text = common::normalize_newlines(&String::from_utf8_lossy(&content));
                     if contents.try_set(new_text).is_some() {
                         break;
                     }
