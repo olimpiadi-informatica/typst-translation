@@ -32,7 +32,7 @@ pub struct TypstCompilationMessage {
     pub is_fatal: bool,
     pub message: EcoString,
     pub hints: EcoVec<EcoString>,
-    // TODO(veluca): handle warnings outside the main file.
+    pub file: Option<EcoString>,
     pub span: std::ops::Range<usize>,
     pub line: Option<usize>,
     pub column: Option<usize>,
@@ -41,7 +41,7 @@ pub struct TypstCompilationMessage {
 #[derive(Serialize, Deserialize, Clone)]
 pub struct TypstCompiledDocument {
     pub svg_pages: Vec<String>,
-    pub pdf: Vec<u8>,
+    pub pdf: Option<Vec<u8>>,
 }
 
 impl Debug for TypstCompiledDocument {
@@ -50,7 +50,7 @@ impl Debug for TypstCompiledDocument {
             f,
             "document with {} pages, {} byte PDF",
             self.svg_pages.len(),
-            self.pdf.len()
+            self.pdf.as_ref().map_or(0, Vec::len)
         )
     }
 }
@@ -88,16 +88,65 @@ fn fetch_bytes_sync(method: &str, url: &str, body: Option<&str>) -> Result<Vec<u
     Ok(js_sys::Uint8Array::new(&res).to_vec())
 }
 
+#[derive(Debug)]
+struct FileSlot {
+    bytes: Bytes,
+    source: Option<Source>,
+}
+
+impl FileSlot {
+    fn new(bytes: Vec<u8>) -> Self {
+        Self {
+            bytes: Bytes::new(bytes),
+            source: None,
+        }
+    }
+
+    fn update(&mut self, new_bytes: Vec<u8>) -> bool {
+        if self.bytes.as_slice() == new_bytes.as_slice() {
+            return false;
+        }
+        if let Some(source) = &mut self.source {
+            match std::str::from_utf8(&new_bytes) {
+                Ok(text) => {
+                    source.replace(text);
+                }
+                Err(_) => {
+                    self.source = None;
+                }
+            }
+        }
+        self.bytes = Bytes::new(new_bytes);
+        true
+    }
+
+    fn source(&mut self, id: FileId) -> FileResult<Source> {
+        if let Some(source) = &self.source
+            && source.id() == id
+        {
+            return Ok(source.clone());
+        }
+        let text = std::str::from_utf8(self.bytes.as_slice())?;
+        let source = Source::new(id, text.to_owned());
+        self.source = Some(source.clone());
+        Ok(source)
+    }
+
+    fn bytes(&self) -> Bytes {
+        self.bytes.clone()
+    }
+}
+
 #[derive(Debug, Default)]
 struct PackagesCache {
-    packages: HashMap<PackageSpec, HashMap<PathBuf, Vec<u8>>>,
+    packages: HashMap<PackageSpec, HashMap<PathBuf, FileSlot>>,
 }
 
 impl PackagesCache {
     fn get_package_files(
         &mut self,
         package: &PackageSpec,
-    ) -> PackageResult<&HashMap<PathBuf, Vec<u8>>> {
+    ) -> PackageResult<&mut HashMap<PathBuf, FileSlot>> {
         match self.packages.entry(package.clone()) {
             Entry::Occupied(entry) => Ok(entry.into_mut()),
             Entry::Vacant(slot) => {
@@ -141,7 +190,7 @@ impl PackagesCache {
                     std::io::copy(&mut entry, &mut content).map_err(|e| {
                         PackageError::MalformedArchive(Some(EcoString::from(e.to_string())))
                     })?;
-                    files.insert(path, content);
+                    files.insert(path, FileSlot::new(content));
                 }
 
                 info!("Loaded package {package:?} with {} files", files.len());
@@ -155,11 +204,14 @@ impl PackagesCache {
 #[derive(Debug)]
 pub struct TypstCompiler {
     library: LazyHash<Library>,
+    library_has_gen_toml: Option<bool>,
     book: LazyHash<FontBook>,
     fonts: Vec<Font>,
     main: FileId,
-    files: HashMap<PathBuf, Vec<u8>>,
+    files: Mutex<HashMap<PathBuf, FileSlot>>,
     packages: Mutex<PackagesCache>,
+    last_document: Option<(PagedDocument, EcoVec<TypstCompilationMessage>)>,
+    doc_dirty: bool,
 }
 
 impl TypstCompiler {
@@ -173,105 +225,157 @@ impl TypstCompiler {
 
         TypstCompiler {
             library: LazyHash::new(library),
+            library_has_gen_toml: None,
             book: LazyHash::new(book),
             fonts,
             main: FileId::new(RootedPath::new(
                 VirtualRoot::Project,
                 VirtualPath::new("booklet.typ").unwrap(),
             )),
-            files: HashMap::new(),
+            files: Mutex::new(HashMap::new()),
             packages: Mutex::new(PackagesCache::default()),
+            last_document: None,
+            doc_dirty: true,
         }
     }
 
     fn set_files(&mut self, files: HashMap<PathBuf, Vec<u8>>) {
-        self.files = files;
+        let current = self.files.get_mut().unwrap();
+        let prev_len = current.len();
+        current.retain(|path, _| files.contains_key(path));
+        let mut changed = current.len() != prev_len;
+        for (path, content) in files {
+            match current.entry(path) {
+                Entry::Occupied(mut entry) => {
+                    changed |= entry.get_mut().update(content);
+                }
+                Entry::Vacant(slot) => {
+                    slot.insert(FileSlot::new(content));
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            self.doc_dirty = true;
+        }
     }
 
     fn add_fonts(&mut self, font_bytes: Vec<u8>) {
         let new_fonts = Font::iter(Bytes::new(font_bytes));
         self.fonts.extend(new_fonts);
         self.book = LazyHash::new(FontBook::from_fonts(&self.fonts));
+        self.doc_dirty = true;
     }
 
-    /// Compile the Typst file.
-    fn compile(&mut self) -> TypstCompilationResult {
-        let mut inputs = Dict::new();
+    fn collect_diagnostics(
+        &self,
+        msgs: &[SourceDiagnostic],
+        out: &mut EcoVec<TypstCompilationMessage>,
+    ) {
+        for msg in msgs {
+            let range = self.range(msg.span).unwrap_or(0..0);
+            let (line, column) = if let Some(id) = msg.span.id() {
+                self.source(id)
+                    .ok()
+                    .map(|source| {
+                        (
+                            source.lines().byte_to_line(range.start).map(|l| l + 1),
+                            source.lines().byte_to_column(range.start).map(|c| c + 1),
+                        )
+                    })
+                    .unwrap_or((None, None))
+            } else {
+                (None, None)
+            };
+            let file = msg.span.id().map(|id| {
+                let path = id.vpath().get_without_slash().trim_start_matches("./");
+                match id.root() {
+                    VirtualRoot::Project => EcoString::from(path),
+                    VirtualRoot::Package(pkg) => EcoString::from(format!("{pkg}/{path}")),
+                }
+            });
+            out.push(TypstCompilationMessage {
+                is_fatal: msg.severity == Severity::Error,
+                message: msg.message.clone(),
+                hints: msg.hints.iter().map(|h| h.v.clone()).collect(),
+                file,
+                span: range,
+                line,
+                column,
+            });
+        }
+    }
+
+    fn compile(&mut self, generate_svg: bool, generate_pdf: bool) -> TypstCompilationResult {
         let has_gen_toml = self
             .files
+            .get_mut()
+            .unwrap()
             .keys()
             .any(|x| x.file_name().map(|x| x.to_string_lossy()).as_deref() == Some("gen.toml"));
-        if has_gen_toml {
-            inputs.insert(Str::from("gen_toml"), Value::Str(Str::from("gen.toml")));
-        } else {
-            inputs.insert(Str::from("gen_gen"), Value::Str(Str::from("GEN")));
+        if self.library_has_gen_toml != Some(has_gen_toml) {
+            let mut inputs = Dict::new();
+            if has_gen_toml {
+                inputs.insert(Str::from("gen_toml"), Value::Str(Str::from("gen.toml")));
+            } else {
+                inputs.insert(Str::from("gen_gen"), Value::Str(Str::from("GEN")));
+                inputs.insert(
+                    Str::from("constraints_yaml"),
+                    Value::Str(Str::from("constraints.yaml")),
+                );
+            }
             inputs.insert(
-                Str::from("constraints_yaml"),
-                Value::Str(Str::from("constraints.yaml")),
+                Str::from("contest_yaml"),
+                Value::Str(Str::from("../../contest.yaml")),
             );
+            self.library = LazyHash::new(Library::builder().with_inputs(inputs).build());
+            self.library_has_gen_toml = Some(has_gen_toml);
+            self.doc_dirty = true;
         }
-        inputs.insert(
-            Str::from("contest_yaml"),
-            Value::Str(Str::from("../../contest.yaml")),
-        );
 
-        self.library = LazyHash::new(Library::builder().with_inputs(inputs).build());
-
-        let mut messages = EcoVec::new();
-        let mut add_errors = |msgs: &[SourceDiagnostic]| {
-            for msg in msgs {
-                let range = self.range(msg.span).unwrap_or(0..0);
-                let (line, column) = if let Some(id) = msg.span.id() {
-                    self.source(id)
-                        .ok()
-                        .map(|source| {
-                            (
-                                source.lines().byte_to_line(range.start).map(|l| l + 1),
-                                source.lines().byte_to_column(range.start).map(|c| c + 1),
-                            )
-                        })
-                        .unwrap_or((None, None))
-                } else {
-                    (None, None)
-                };
-                let message = TypstCompilationMessage {
-                    is_fatal: msg.severity == Severity::Error,
-                    message: msg.message.clone(),
-                    hints: msg.hints.iter().map(|h| h.v.clone()).collect(),
-                    span: range,
-                    line,
-                    column,
-                };
-                messages.push(message);
+        if self.doc_dirty || self.last_document.is_none() {
+            let mut messages = EcoVec::new();
+            let Warned::<SourceResult<PagedDocument>> { output, warnings } = typst::compile(self);
+            self.collect_diagnostics(&warnings, &mut messages);
+            typst::comemo::evict(10);
+            match output {
+                Ok(doc) => {
+                    self.last_document = Some((doc, messages));
+                    self.doc_dirty = false;
+                }
+                Err(err) => {
+                    self.last_document = None;
+                    self.collect_diagnostics(&err, &mut messages);
+                    return TypstCompilationResult {
+                        document: None,
+                        messages,
+                    };
+                }
             }
-        };
-        let Warned::<SourceResult<PagedDocument>> { output, warnings } = typst::compile(self);
-        add_errors(&warnings);
-        let document = match output {
-            Ok(doc) => doc,
-            Err(err) => {
-                add_errors(&err);
-                return TypstCompilationResult {
-                    document: None,
-                    messages,
-                };
-            }
-        };
+        }
 
+        let (document, warnings) = self.last_document.as_ref().unwrap();
+        let mut messages = warnings.clone();
         let mut svg_pages = vec![];
-        for page in document.pages() {
-            svg_pages.push(typst_svg::svg(page, &SvgOptions::default()));
+        if generate_svg {
+            for page in document.pages() {
+                svg_pages.push(typst_svg::svg(page, &SvgOptions::default()));
+            }
         }
 
-        let pdf = match typst_pdf::pdf(&document, &PdfOptions::default()) {
-            Ok(pdf) => pdf,
-            Err(err) => {
-                add_errors(&err);
-                return TypstCompilationResult {
-                    document: None,
-                    messages,
-                };
+        let pdf = if generate_pdf {
+            match typst_pdf::pdf(document, &PdfOptions::default()) {
+                Ok(pdf) => Some(pdf),
+                Err(err) => {
+                    self.collect_diagnostics(&err, &mut messages);
+                    return TypstCompilationResult {
+                        document: None,
+                        messages,
+                    };
+                }
             }
+        } else {
+            None
         };
         TypstCompilationResult {
             document: Some(TypstCompiledDocument { svg_pages, pdf }),
@@ -279,20 +383,34 @@ impl TypstCompiler {
         }
     }
 
-    fn get_file(&self, id: FileId) -> FileResult<Vec<u8>> {
-        let mut packages = self.packages.try_lock().map_err(|_| {
-            FileError::Other(Some(EcoString::from("package cache lock unavailable")))
-        })?;
-        let file_store = match id.root() {
-            VirtualRoot::Package(package) => packages.get_package_files(package)?,
-            VirtualRoot::Project => &self.files,
-        };
+    fn with_slot<T>(
+        &self,
+        id: FileId,
+        f: impl FnOnce(&mut FileSlot) -> FileResult<T>,
+    ) -> FileResult<T> {
         let path = std::path::Path::new(id.vpath().get_without_slash());
         let path = path.strip_prefix("./").unwrap_or(path);
-        Ok(file_store
-            .get(path)
-            .ok_or(FileError::NotFound(path.to_owned()))?
-            .to_owned())
+        match id.root() {
+            VirtualRoot::Package(package) => {
+                let mut packages = self.packages.lock().map_err(|_| {
+                    FileError::Other(Some(EcoString::from("package cache lock poisoned")))
+                })?;
+                let file_store = packages.get_package_files(package)?;
+                let slot = file_store
+                    .get_mut(path)
+                    .ok_or_else(|| FileError::NotFound(path.to_owned()))?;
+                f(slot)
+            }
+            VirtualRoot::Project => {
+                let mut files = self.files.lock().map_err(|_| {
+                    FileError::Other(Some(EcoString::from("file cache lock poisoned")))
+                })?;
+                let slot = files
+                    .get_mut(path)
+                    .ok_or_else(|| FileError::NotFound(path.to_owned()))?;
+                f(slot)
+            }
+        }
     }
 }
 
@@ -314,13 +432,11 @@ impl World for TypstCompiler {
     }
 
     fn source(&self, id: FileId) -> FileResult<Source> {
-        let bytes = self.get_file(id)?;
-        Ok(Source::new(id, String::from_utf8(bytes.to_vec())?))
+        self.with_slot(id, |slot| slot.source(id))
     }
 
     fn file(&self, id: FileId) -> FileResult<Bytes> {
-        let bytes = self.get_file(id)?;
-        Ok(Bytes::new(bytes.to_vec()))
+        self.with_slot(id, |slot| Ok(slot.bytes()))
     }
 
     fn today(&self, offset: Option<Duration>) -> Option<Datetime> {
@@ -341,36 +457,166 @@ impl World for TypstCompiler {
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
-pub struct TypstWorkerInput {
-    pub files: HashMap<PathBuf, Vec<u8>>,
-    pub load_cjk_fonts: bool,
+pub enum TypstWorkerRequest {
+    Compile {
+        files: HashMap<PathBuf, Vec<u8>>,
+        load_cjk_fonts: bool,
+        generate_svg: bool,
+        generate_pdf: bool,
+    },
 }
 
-// TODO(veluca): better interface.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub enum TypstWorkerResponse {
+    Compiled(TypstCompilationResult),
+}
+
 #[reactor]
-pub async fn TypstWorker(mut scope: ReactorScope<TypstWorkerInput, TypstCompilationResult>) {
+pub async fn TypstWorker(mut scope: ReactorScope<TypstWorkerRequest, TypstWorkerResponse>) {
     let mut compiler = TypstCompiler::new();
     let mut cjk_fonts_loaded = false;
 
-    while let Some(input) = scope.next().await {
-        if input.load_cjk_fonts && !cjk_fonts_loaded {
-            info!("Loading CJK font collection");
-            let url = "/cjk/NotoSerifCJK-VF.otf.ttc";
-            match fetch_bytes_sync("GET", url, None) {
-                Ok(bytes) => {
-                    compiler.add_fonts(bytes);
-                    cjk_fonts_loaded = true;
+    while let Some(request) = scope.next().await {
+        let response = match request {
+            TypstWorkerRequest::Compile {
+                files,
+                load_cjk_fonts,
+                generate_svg,
+                generate_pdf,
+            } => {
+                if load_cjk_fonts && !cjk_fonts_loaded {
+                    info!("Loading CJK font collection");
+                    let url = "/cjk/NotoSerifCJK-VF.otf.ttc";
+                    match fetch_bytes_sync("GET", url, None) {
+                        Ok(bytes) => {
+                            compiler.add_fonts(bytes);
+                            cjk_fonts_loaded = true;
+                        }
+                        Err(e) => {
+                            tracing::error!("Failed to load font {url}: {e}");
+                        }
+                    }
                 }
-                Err(e) => {
-                    tracing::error!("Failed to load font {url}: {e}");
-                }
-            }
-        }
 
-        compiler.set_files(input.files);
-        let result = compiler.compile();
-        if scope.send(result).await.is_err() {
+                compiler.set_files(files);
+                TypstWorkerResponse::Compiled(compiler.compile(generate_svg, generate_pdf))
+            }
+        };
+        if scope.send(response).await.is_err() {
             break;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::*;
+
+    fn files_map(entries: &[(&str, &[u8])]) -> HashMap<PathBuf, Vec<u8>> {
+        entries
+            .iter()
+            .map(|(k, v)| (PathBuf::from(k), v.to_vec()))
+            .collect()
+    }
+
+    #[test]
+    fn unchanged_files_cache_document_for_on_demand_pdf() {
+        let mut compiler = TypstCompiler::new();
+        compiler.set_files(files_map(&[("booklet.typ", b"= Hello\n\nWorld.")]));
+        assert!(compiler.doc_dirty);
+
+        let svg_res = compiler.compile(true, false);
+        assert!(!compiler.doc_dirty);
+        let doc = svg_res.document.expect("svg compile succeeds");
+        assert_eq!(doc.svg_pages.len(), 1);
+        assert!(doc.pdf.is_none());
+
+        // Identical files must not mark document dirty.
+        compiler.set_files(files_map(&[("booklet.typ", b"= Hello\n\nWorld.")]));
+        assert!(!compiler.doc_dirty);
+
+        // On-demand PDF reuses cached PagedDocument without generating SVGs.
+        let pdf_res = compiler.compile(false, true);
+        let pdf_doc = pdf_res.document.expect("pdf compile succeeds");
+        assert!(pdf_doc.svg_pages.is_empty());
+        let pdf = pdf_doc.pdf.expect("pdf bytes present");
+        assert!(pdf.starts_with(b"%PDF-"));
+
+        // Modifying content dirties the document and recompiles cleanly.
+        compiler.set_files(files_map(&[(
+            "booklet.typ",
+            b"= Updated\n\n#pagebreak()\nPage 2.",
+        )]));
+        assert!(compiler.doc_dirty);
+        let svg_res2 = compiler.compile(true, false);
+        assert_eq!(svg_res2.document.unwrap().svg_pages.len(), 2);
+    }
+
+    #[test]
+    fn set_files_removes_deleted_files_and_reports_diagnostic_location() {
+        let mut compiler = TypstCompiler::new();
+        compiler.set_files(files_map(&[
+            ("booklet.typ", b"#include \"sub.typ\""),
+            ("sub.typ", b"= OK"),
+        ]));
+        assert!(compiler.compile(true, false).document.is_some());
+
+        // Omitting sub.typ drops it from the world and fails the include.
+        compiler.set_files(files_map(&[("booklet.typ", b"#include \"sub.typ\"")]));
+        assert!(compiler.doc_dirty);
+        assert!(
+            !compiler
+                .files
+                .get_mut()
+                .unwrap()
+                .contains_key(Path::new("sub.typ"))
+        );
+        let missing_res = compiler.compile(true, false);
+        assert!(missing_res.document.is_none());
+        assert!(missing_res.messages.iter().any(|m| m.is_fatal));
+        assert!(compiler.last_document.is_none());
+
+        // Diagnostics carry project file path and 1-based line number.
+        compiler.set_files(files_map(&[("booklet.typ", b"line 1\n#unknown_ident")]));
+        let err_res = compiler.compile(true, false);
+        assert!(err_res.document.is_none());
+        assert_eq!(err_res.messages.len(), 1);
+        let msg = &err_res.messages[0];
+        assert!(msg.is_fatal);
+        assert_eq!(msg.file.as_deref(), Some("booklet.typ"));
+        assert_eq!(msg.line, Some(2));
+    }
+
+    #[test]
+    fn file_slot_handles_binary_utf8_transitions_and_gen_toml_inputs() {
+        let mut slot = FileSlot::new(b"= Title".to_vec());
+        let id = FileId::new(RootedPath::new(
+            VirtualRoot::Project,
+            VirtualPath::new("booklet.typ").unwrap(),
+        ));
+        assert_eq!(slot.source(id).unwrap().text(), "= Title");
+        assert!(!slot.update(b"= Title".to_vec()));
+        assert!(slot.update(vec![0xff, 0xfe]));
+        assert!(slot.source.is_none());
+        assert!(slot.source(id).is_err());
+        assert!(slot.update(b"= Restored".to_vec()));
+        assert_eq!(slot.source(id).unwrap().text(), "= Restored");
+
+        let mut compiler = TypstCompiler::new();
+        compiler.set_files(files_map(&[(
+            "booklet.typ",
+            b"#assert(\"gen_gen\" in sys.inputs)\nHello",
+        )]));
+        assert!(compiler.compile(true, false).document.is_some());
+        assert_eq!(compiler.library_has_gen_toml, Some(false));
+
+        compiler.set_files(files_map(&[
+            ("gen.toml", b""),
+            ("booklet.typ", b"#assert(\"gen_toml\" in sys.inputs)\nHello"),
+        ]));
+        assert!(compiler.compile(true, false).document.is_some());
+        assert_eq!(compiler.library_has_gen_toml, Some(true));
     }
 }

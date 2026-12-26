@@ -172,6 +172,10 @@ pub fn AdminEditTaskPage() -> impl IntoView {
     });
 
     let compilation_manager = expect_context::<CompilationManager>();
+    on_cleanup({
+        let cm = compilation_manager.clone();
+        move || cm.reset()
+    });
 
     {
         let compilation_manager = compilation_manager.clone();

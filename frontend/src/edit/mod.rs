@@ -212,6 +212,10 @@ pub fn EditPage() -> impl IntoView {
     let loaded = RwSignal::new(false);
 
     let compilation_manager = expect_context::<CompilationManager>();
+    on_cleanup({
+        let cm = compilation_manager.clone();
+        move || cm.reset()
+    });
 
     Effect::new(move || {
         if task.get().flatten().is_some()

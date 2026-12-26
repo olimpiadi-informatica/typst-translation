@@ -17,7 +17,7 @@ use wasm_bindgen::JsCast;
 
 use crate::api_wrapper::{api_get, api_post, file_get};
 use crate::util::{EmptyRow, Icon, LoadError, LoadingState};
-use crate::{TypstWorker, TypstWorkerInput, show_error};
+use crate::{TypstWorker, TypstWorkerRequest, TypstWorkerResponse, show_error};
 
 #[derive(Clone, Copy)]
 struct PrintContext {
@@ -434,19 +434,23 @@ pub fn Contest(contest_id: i64) -> impl IntoView {
                                 );
                             }
 
-                            typst_worker.send_input(TypstWorkerInput {
+                            typst_worker.send_input(TypstWorkerRequest::Compile {
                                 files,
                                 load_cjk_fonts: true,
+                                generate_svg: false,
+                                generate_pdf: true,
                             });
-                            let Some(response) = typst_worker.next().await else {
+                            let Some(TypstWorkerResponse::Compiled(response)) =
+                                typst_worker.next().await
+                            else {
                                 worker_alive = false;
                                 return Err("Typst worker exited unexpectedly".to_string());
                             };
 
-                            let document = response.document.ok_or_else(|| {
+                            let pdf = response.document.and_then(|d| d.pdf).ok_or_else(|| {
                                 "Failed to compile statement translation: no output".to_string()
                             })?;
-                            task_pdfs.push(document.pdf);
+                            task_pdfs.push(pdf);
                         }
 
                         Ok::<_, String>(task_pdfs)

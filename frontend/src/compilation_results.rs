@@ -1,9 +1,11 @@
 use leptos::prelude::*;
+use leptos::task::spawn_local_scoped;
 use tracing::info;
 use wasm_bindgen::JsCast;
 use web_sys::HtmlAnchorElement;
 
-use crate::compilation_manager::CompilationStatus;
+use crate::compilation_manager::{CompilationManager, CompilationStatus};
+use crate::show_error;
 use crate::typst::{TypstCompilationMessage, TypstCompilationResult};
 use crate::util::Icon;
 
@@ -93,10 +95,24 @@ pub fn CompilationResults(
         }
     });
 
+    let compilation_manager = expect_context::<CompilationManager>();
+    let (downloading_pdf, set_downloading_pdf) = signal(false);
+
     let download_pdf = move |_| {
-        if let Some(doc) = &results.read_untracked().document {
-            download("statement.pdf", &doc.pdf);
+        if downloading_pdf.get_untracked() {
+            return;
         }
+        set_downloading_pdf.set(true);
+        let compilation_manager = compilation_manager.clone();
+        spawn_local_scoped(async move {
+            match compilation_manager.compile_pdf().await {
+                Ok(pdf) => download("statement.pdf", &pdf),
+                Err(e) => {
+                    show_error!("Failed to compile PDF: {e}");
+                }
+            }
+            let _ = set_downloading_pdf.try_set(false);
+        });
     };
 
     view! {
@@ -142,7 +158,7 @@ pub fn CompilationResults(
                     }}
                     <button
                         class="btn btn-ghost btn-sm gap-2"
-                        disabled=move || results.read().document.is_none()
+                        disabled=move || results.read().document.is_none() || downloading_pdf.get()
                         on:click=download_pdf
                     >
                         <Icon icon=icondata::AiDownloadOutlined />
