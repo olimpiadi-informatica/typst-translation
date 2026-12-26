@@ -1,6 +1,7 @@
 use common::contest::ContestWithTasksAndStatus;
 use common::contestant::Contestant;
 use common::language::Language;
+use leptos::either::EitherOf3;
 use leptos::prelude::*;
 
 use crate::api_wrapper::{api_get, api_post};
@@ -16,86 +17,122 @@ mod contestants;
 mod languages;
 mod translations;
 
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct HomeData {
+    pub contestants: Vec<Contestant>,
+    pub all_langs: Vec<Language>,
+    pub contests: Vec<ContestWithTasksAndStatus>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct HomeState {
+    pub data: RwSignal<Option<HomeData>>,
+    pub mutation_epoch: StoredValue<u64>,
+    pub refetch: Callback<()>,
+}
+
+impl HomeState {
+    pub fn mutate(&self, f: impl FnOnce(&mut HomeData)) {
+        let _ = self.mutation_epoch.try_update_value(|e| *e += 1);
+        let _ = self.data.try_update(|opt| {
+            if let Some(data) = opt.as_mut() {
+                f(data);
+            }
+        });
+    }
+
+    pub fn trigger_refetch(&self) {
+        self.refetch.run(());
+    }
+}
+
 #[component]
 pub fn HomePage() -> impl IntoView {
-    let contestants = LocalResource::<Option<Vec<Contestant>>>::new(|| async {
-        match api_post("/api/user/contestants_with_languages", &()).await {
-            Ok(contestants) => Some(contestants),
+    let latest_data = RwSignal::new(None::<HomeData>);
+    let mutation_epoch = StoredValue::new(0u64);
+    let home_resource = LocalResource::<Option<(u64, HomeData)>>::new(move || async move {
+        let start_epoch = mutation_epoch.try_get_value().unwrap_or(0);
+        let res = futures::try_join!(
+            api_post::<_, Vec<Contestant>>("/api/user/contestants_with_languages", &()),
+            api_get::<Vec<Language>>("/api/user/all_languages"),
+            api_get::<Vec<ContestWithTasksAndStatus>>("/api/user/translation_status"),
+        );
+        match res {
+            Ok((contestants, all_langs, contests)) => Some((
+                start_epoch,
+                HomeData {
+                    contestants,
+                    all_langs,
+                    contests,
+                },
+            )),
             Err(e) => {
-                show_error!("Failed to fetch contestants: {}", e);
+                if !latest_data.is_disposed() {
+                    show_error!("Failed to load translation data: {e}");
+                }
                 None
             }
         }
     });
-
-    let all_langs = LocalResource::<Option<Vec<Language>>>::new(|| async {
-        match api_get("/api/user/all_languages").await {
-            Ok(langs) => Some(langs),
-            Err(e) => {
-                show_error!("Failed to fetch all languages: {}", e);
-                None
-            }
-        }
-    });
-
-    let contests = LocalResource::<Option<Vec<ContestWithTasksAndStatus>>>::new(|| async {
-        match api_get("/api/user/translation_status").await {
-            Ok(data) => Some(data),
-            Err(e) => {
-                show_error!("Failed to fetch translation status: {}", e);
-                None
-            }
+    Effect::new(move |_| {
+        if let Some(Some((fetched_epoch, data))) = home_resource.get()
+            && mutation_epoch.try_get_value() == Some(fetched_epoch)
+        {
+            latest_data.set(Some(data));
         }
     });
 
     let user_context = expect_context::<ExtUserContext>();
-    let user_id = move || user_context.get_user().map(|u| u.id).unwrap_or_default();
+    let user_id = Memo::new(move |_| user_context.get_user().map(|u| u.id).unwrap_or_default());
 
-    provide_context(contestants);
-    provide_context(all_langs);
-    provide_context(contests);
+    let home_state = HomeState {
+        data: latest_data,
+        mutation_epoch,
+        refetch: Callback::new(move |()| {
+            home_resource.refetch();
+        }),
+    };
+    provide_context(home_state);
 
-    move || match (contestants.get(), all_langs.get(), contests.get()) {
-        (Some(Some(contestants)), Some(Some(all_langs)), Some(Some(contests))) => {
-            let user_id = user_id();
-            let avail_langs = all_langs
-                .iter()
-                .filter(|lang| lang.public || lang.user_id == user_id)
-                .cloned()
-                .collect::<Vec<_>>();
-            let transl_langs = all_langs
-                .iter()
-                .filter(|lang| lang.user_id == user_id)
-                .cloned()
-                .collect::<Vec<_>>();
-            view! {
-                <div class="container mx-auto max-w-7xl p-4 flex flex-col gap-8">
-                    <Header title=Signal::derive(|| "Translation System".to_string()) />
-                    <div class="grid grid-cols-1 lg:grid-cols-3 gap-6 items-start">
-                        <div class="lg:col-span-2 min-w-0">
-                            <ContestantsTable contestants=contestants.clone() avail_langs />
-                        </div>
-                        <div class="min-w-0">
-                            <LanguagesTable transl_langs />
-                        </div>
-                    </div>
-                    <Translations contests all_langs contestants />
-                </div>
-            }
-            .into_any()
-        }
-        (Some(None), _, _) | (_, Some(None), _) | (_, _, Some(None)) => view! {
-            <LoadError
-                message="Failed to load translation data."
-                class="min-h-screen p-4"
-                on_retry=Callback::new(move |_| {
-                    contestants.refetch();
-                    all_langs.refetch();
-                    contests.refetch();
-                })
-            />
-        }
-        .into_any(),
-        _ => view! { <LoadingState class="h-screen" /> }.into_any(),
+    let has_data = Memo::new(move |_| latest_data.with(Option::is_some));
+
+    view! {
+        <div class="min-h-screen flex flex-col">
+            <Header title=Signal::derive(|| "Translation System".to_string()) />
+            {move || {
+                if has_data.get() {
+                    EitherOf3::A(
+                        view! {
+                            <div class="container mx-auto max-w-7xl p-4 flex flex-col gap-8">
+                                <div class="grid grid-cols-1 lg:grid-cols-3 gap-6 items-start">
+                                    <div class="lg:col-span-2 min-w-0">
+                                        <ContestantsTable user_id />
+                                    </div>
+                                    <div class="min-w-0">
+                                        <LanguagesTable user_id />
+                                    </div>
+                                </div>
+                                <Translations />
+                            </div>
+                        },
+                    )
+                } else if matches!(home_resource.get(), Some(None)) {
+                    EitherOf3::B(
+                        view! {
+                            <LoadError
+                                message="Failed to load translation data."
+                                class="flex-1 p-4"
+                                on_retry=Callback::new(move |_| {
+                                    home_resource.set(None);
+                                    home_resource.refetch();
+                                })
+                            />
+                        },
+                    )
+                } else {
+                    EitherOf3::C(view! { <LoadingState class="flex-1" /> })
+                }
+            }}
+        </div>
     }
 }

@@ -7,6 +7,7 @@ test.describe('HomePage, contestant languages, public sharing & finalization', (
     server,
     page,
     api,
+    allowConsoleError,
   }) => {
     const seed = await seedBasicContest(api);
 
@@ -104,6 +105,31 @@ test.describe('HomePage, contestant languages, public sharing & finalization', (
       await expect(
         contestCard().getByRole('link', { name: 'View' }),
       ).toHaveCount(2);
+
+      // Post-finalization UI rollbacks: select and untranslated Public checkbox revert cleanly on 400.
+      allowConsoleError(
+        /status of 400|Failed to update contestant language|Failed to update language public status/,
+      );
+      await page.getByLabel('Contestant language').first().selectOption('');
+      await expect(
+        page.getByText(/Failed to update contestant language/),
+      ).toBeVisible();
+      await expect(page.getByLabel('Contestant language').first()).toHaveValue(
+        String(seed.alice.langId),
+      );
+
+      await api.addUserLanguage(seed.alice.id, 'DE');
+      await page.reload();
+      const dePublicCheckbox = page
+        .locator('.card', { hasText: 'Languages' })
+        .locator('tr', { hasText: 'DE' })
+        .locator('input[type="checkbox"]');
+      await expect(dePublicCheckbox).not.toBeChecked();
+      await dePublicCheckbox.click();
+      await expect(
+        page.getByText(/Failed to update language public status/),
+      ).toBeVisible();
+      await expect(dePublicCheckbox).not.toBeChecked();
 
       // Post-finalization backend invariants: contestant language changes and re-finalization are rejected.
       const assignAfterFinal = await aliceApiCtx.post(
