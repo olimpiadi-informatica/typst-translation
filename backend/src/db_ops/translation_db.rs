@@ -32,6 +32,26 @@ where
     Ok(translations)
 }
 
+pub async fn is_contest_finalized<'e, E>(
+    executor: E,
+    user_id: i64,
+    contest_id: i64,
+) -> Result<bool, Error>
+where
+    E: Executor<'e, Database = Sqlite>,
+{
+    let status = query!(
+        "SELECT finalized_translations FROM user_contest_status WHERE contest_id = ? AND user_id = ?",
+        contest_id,
+        user_id
+    )
+    .fetch_optional(executor)
+    .await?
+    .ok_or(Error::NotFound)?;
+
+    Ok(status.finalized_translations)
+}
+
 pub async fn finalize_translation(
     pool: &SqlitePool,
     user_id: i64,
@@ -39,16 +59,7 @@ pub async fn finalize_translation(
 ) -> Result<(), Error> {
     let mut tx = crate::begin_immediate(pool).await?;
 
-    let status = query!(
-        "SELECT finalized_translations FROM user_contest_status WHERE contest_id = ? AND user_id = ?",
-        contest_id,
-        user_id
-    )
-    .fetch_optional(&mut *tx)
-    .await?
-    .ok_or(Error::NotFound)?;
-
-    if status.finalized_translations {
+    if is_contest_finalized(&mut *tx, user_id, contest_id).await? {
         return Err(Error::InvalidInput(
             "Contest is already finalized.".to_string(),
         ));

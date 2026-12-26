@@ -3,7 +3,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
-use axum::extract::DefaultBodyLimit;
+use axum::extract::{DefaultBodyLimit, Request};
+use axum::http::{HeaderValue, StatusCode, header};
+use axum::middleware::Next;
+use axum::response::{IntoResponse, Response};
 use axum::routing::{any, get, post};
 use color_eyre::eyre::Result;
 use common::typst_packages::TypstPackagePayload;
@@ -238,6 +241,10 @@ impl AppState {
             .route("/{hash}/{filename}", get(file_storage::get_file))
             .fallback(|| async { common::error::Error::NotFound });
 
+        let spa_fallback = Router::new()
+            .fallback_service(ServeFile::new("dist/index.html").precompressed_br())
+            .layer(axum::middleware::from_fn(reject_missing_static_assets));
+
         Router::new()
             .nest("/api", api_router)
             .route("/api/", any(|| async { common::error::Error::NotFound }))
@@ -246,11 +253,118 @@ impl AppState {
             .fallback_service(
                 ServeDir::new("dist")
                     .precompressed_br()
-                    .fallback(ServeFile::new("dist/index.html")),
+                    .fallback(spa_fallback),
             )
+            .layer(axum::middleware::from_fn(add_response_headers))
             .layer(axum::middleware::from_fn(trace_requests))
             .with_state(self)
     }
+}
+
+fn is_static_asset_path(path: &str) -> bool {
+    if path == "/cjk" || path.starts_with("/cjk/") {
+        return true;
+    }
+    let Some(filename) = path.strip_prefix('/') else {
+        return false;
+    };
+    if filename.contains('/') {
+        return false;
+    }
+    let Some((_, ext)) = filename.rsplit_once('.') else {
+        return false;
+    };
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "js" | "mjs"
+            | "wasm"
+            | "css"
+            | "map"
+            | "ttf"
+            | "otf"
+            | "woff"
+            | "woff2"
+            | "ico"
+            | "png"
+            | "jpg"
+            | "jpeg"
+            | "gif"
+            | "webp"
+            | "svg"
+            | "json"
+            | "br"
+    )
+}
+
+fn is_content_hashed_asset(path: &str) -> bool {
+    let Some(filename) = path.strip_prefix('/') else {
+        return false;
+    };
+    if filename.contains('/') {
+        return false;
+    }
+    let Some(stem) = filename
+        .strip_suffix("_bg.wasm")
+        .or_else(|| filename.strip_suffix(".js"))
+        .or_else(|| filename.strip_suffix(".css"))
+    else {
+        return false;
+    };
+    let Some((_, hash)) = stem.rsplit_once('-') else {
+        return false;
+    };
+    hash.len() == 16 && hash.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+async fn reject_missing_static_assets(req: Request, next: Next) -> Response {
+    if is_static_asset_path(req.uri().path()) {
+        common::error::Error::NotFound.into_response()
+    } else {
+        next.run(req).await
+    }
+}
+
+async fn add_response_headers(req: Request, next: Next) -> Response {
+    let path = req.uri().path().to_string();
+    let mut response = next.run(req).await;
+    let status = response.status();
+    let headers = response.headers_mut();
+
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+
+    let is_private_endpoint = path == "/api"
+        || path.starts_with("/api/")
+        || path == "/files"
+        || path.starts_with("/files/");
+
+    if !headers.contains_key(header::CACHE_CONTROL) {
+        let cache_control = if is_private_endpoint {
+            "no-store"
+        } else if (status.is_success() || status == StatusCode::NOT_MODIFIED)
+            && is_content_hashed_asset(&path)
+        {
+            "public, max-age=31536000, immutable"
+        } else {
+            "no-cache"
+        };
+        headers.insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static(cache_control),
+        );
+    }
+
+    if status == StatusCode::NOT_MODIFIED
+        && !is_private_endpoint
+        && !headers.contains_key(header::VARY)
+    {
+        headers.insert(header::VARY, HeaderValue::from_static("accept-encoding"));
+    }
+
+    response
 }
 
 pub async fn init() -> Result<SqlitePool> {
@@ -272,4 +386,35 @@ pub async fn init() -> Result<SqlitePool> {
     sqlx::migrate!().run(&db).await?;
 
     Ok(db)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn static_asset_and_content_hash_classifiers() {
+        assert!(is_static_asset_path("/cjk"));
+        assert!(is_static_asset_path("/cjk/NotoSans.otf"));
+        assert!(is_static_asset_path("/codemirror.js"));
+        assert!(is_static_asset_path("/main-9f4a7ceaf9e6cd88.css"));
+        assert!(is_static_asset_path("/typst_translation_worker_bg.wasm"));
+        assert!(!is_static_asset_path("/"));
+        assert!(!is_static_asset_path("/task/alpha"));
+        assert!(!is_static_asset_path("/task/foo.js"));
+
+        assert!(is_content_hashed_asset("/main-9f4a7ceaf9e6cd88.css"));
+        assert!(is_content_hashed_asset(
+            "/typst_translation_main-fa97fe7b69f90159.js"
+        ));
+        assert!(is_content_hashed_asset(
+            "/typst_translation_main-fa97fe7b69f90159_bg.wasm"
+        ));
+        assert!(!is_content_hashed_asset("/codemirror.js"));
+        assert!(!is_content_hashed_asset("/typst_translation_worker.js"));
+        assert!(!is_content_hashed_asset(
+            "/typst_translation_worker_bg.wasm"
+        ));
+        assert!(!is_content_hashed_asset("/index.html"));
+    }
 }

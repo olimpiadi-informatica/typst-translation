@@ -1,25 +1,26 @@
 #!/bin/bash
 
-DIR=$1
+set -euo pipefail
 
-if [ -z "$DIR" ]; then
+if [ -z "${1:-}" ]; then
   echo "Usage: $0 <output_directory>" >&2
   exit 1
 fi
 
-set -xe
+mkdir -p -- "$1"
+DIR="$(CDPATH= cd -- "$1" >/dev/null && pwd)"
 
-mkdir -p "$DIR"
+CDPATH= cd -- "$(dirname -- "$(readlink -f -- "$0")")" >/dev/null
+
+set -x
 
 pushd frontend
 trunk build --release
 popd
 
 pushd backend
-cargo build --release
+SQLX_OFFLINE=true cargo build --release
 popd
-
-rsync -avL backend/target/release/backend "$DIR"
 
 staged_assets=()
 staged_index=0
@@ -92,6 +93,8 @@ for br in "${br_files[@]}"; do
 done
 
 find "$DIR/dist" -mindepth 1 -type d -empty -delete
+
+rsync -avL backend/target/release/backend "$DIR"
 
 if ! [ -f "$DIR/db.sqlite" ]; then
   touch "$DIR/db.sqlite"

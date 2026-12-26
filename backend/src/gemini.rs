@@ -11,9 +11,9 @@ use tracing::{info, warn};
 
 use crate::AppState;
 use crate::auth::AuthUser;
-use crate::db_ops::statement_version_db;
 use crate::db_ops::task_db::get_task_by_id;
 use crate::db_ops::user_db::get_by_id;
+use crate::db_ops::{statement_version_db, translation_db};
 use crate::file_storage::path_of_file;
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -148,6 +148,12 @@ pub async fn get_ai_translation(
     };
 
     let task = get_task_by_id(app_state.db(), params.task_id).await?;
+
+    if translation_db::is_contest_finalized(app_state.db(), user.id, task.contest_id).await? {
+        return Err(Error::InvalidInput(
+            "Cannot use AI translation for a finalized contest.".to_string(),
+        ));
+    }
 
     let current_user = get_by_id(app_state.db(), user.id)
         .await?

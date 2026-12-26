@@ -152,6 +152,16 @@ test.describe('HomePage, contestant languages, public sharing & finalization', (
       );
       expect(refinalize.status()).toBe(400);
       expect(await refinalize.text()).toContain('already finalized');
+
+      const aiAfterFinal = await aliceApiCtx.post('/api/get_ai_translation', {
+        data: {
+          task_id: seed.taskId,
+          prompt: 'Translate to Italian',
+          model: 'Gemini35FlashLite',
+        },
+      });
+      expect(aiAfterFinal.status()).toBe(400);
+      expect(await aiAfterFinal.text()).toContain('finalized');
     } finally {
       await bobCtx.close();
     }
