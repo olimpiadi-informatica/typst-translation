@@ -131,17 +131,17 @@ test.describe('Admin Tasks & AdminEditTaskPage', () => {
     await expect(page.locator('.badge-error', { hasText: 'Error' })).toBeVisible({
       timeout: 15_000,
     });
-    // Last good preview stays visible while error badge is shown; Messages tab shows file path.
+    // Last good preview stays visible while error badge is shown; Messages tab shows file path and clicking it focuses editor.
     await expect(previewImg).toBeVisible();
     await page.getByRole('button', { name: /Messages/ }).click();
-    await expect(
-      page
-        .locator('code', { hasText: /alpha\/statement\/statement\.typ L\d+:C\d+/ })
-        .first(),
-    ).toBeVisible();
+    const diagCode = page
+      .locator('code', { hasText: /alpha\/statement\/statement\.typ L\d+:C\d+/ })
+      .first();
+    await expect(diagCode).toBeVisible();
+    await diagCode.click();
+    await expect(cmContent).toBeFocused();
 
     // Fix syntax error and replace with valid Typst line.
-    await cmContent.click();
     await page.keyboard.press('Control+z');
     await page.keyboard.type('\nEdited admin paragraph.');
     await expect(page.locator('.badge-error')).toHaveCount(0, {
@@ -156,8 +156,11 @@ test.describe('Admin Tasks & AdminEditTaskPage', () => {
       )
       .toBe(true);
 
-    // Save all modified files via button.
-    await page.getByRole('button', { name: 'Save All' }).click();
+    // Save all modified files via Ctrl+S even when focus is outside the editor.
+    await page
+      .getByRole('heading', { name: `Admin Edit: ${seed.taskName}` })
+      .click();
+    await page.keyboard.press('Control+s');
     await expect(page.getByText('Saved all modified files')).toBeVisible();
     await expect(page.getByText('Saved', { exact: true })).toBeVisible();
 

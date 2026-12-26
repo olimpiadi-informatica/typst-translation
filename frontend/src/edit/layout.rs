@@ -1,5 +1,6 @@
 use leptos::ev;
 use leptos::prelude::*;
+use leptos::reactive::owner::WeakOwner;
 use leptos::server::codee::string::JsonSerdeCodec;
 use leptos_use_color_mode::ColorMode;
 use leptos_use_event_listener::use_event_listener;
@@ -7,15 +8,20 @@ use leptos_use_storage::use_local_storage;
 
 use crate::compilation_manager::CompilationManager;
 use crate::compilation_results::CompilationResults;
-use crate::editor::{Editor, KeyboardMode};
+use crate::editor::{Editor, EditorHandle, KeyboardMode};
 
 #[component]
 pub fn SplitEditorLayout(
-    contents: RwSignal<String>,
-    readonly: Memo<bool>,
-    on_change: Box<dyn Fn()>,
+    #[prop(into)] value: Signal<String>,
+    on_change: Callback<String>,
+    #[prop(into)] readonly: Signal<bool>,
     ctrl_enter: Box<dyn Fn()>,
+    #[prop(optional)] on_save: Option<Callback<()>>,
+    #[prop(default = None)] isc_source: Option<Signal<Option<String>>>,
+    #[prop(default = None)] current_file: Option<Signal<String>>,
+    #[prop(default = None)] reset_key: Option<Signal<String>>,
     kb_mode: Signal<KeyboardMode>,
+    toolbar: AnyView,
 ) -> impl IntoView {
     let (split_width, set_split_width, _) =
         use_local_storage::<f64, JsonSerdeCodec>("typst-translation-split-width");
@@ -53,17 +59,50 @@ pub fn SplitEditorLayout(
         is_dragging.set(false);
     });
 
+    if let Some(on_save) = on_save {
+        let owner = Owner::current().map(|o| o.downgrade());
+        let _ = use_event_listener(window(), ev::keydown, move |ev: web_sys::KeyboardEvent| {
+            if !ev.default_prevented()
+                && !ev.repeat()
+                && !ev.alt_key()
+                && !ev.shift_key()
+                && (ev.ctrl_key() || ev.meta_key())
+                && ev.key().eq_ignore_ascii_case("s")
+            {
+                ev.prevent_default();
+                if let Some(owner) = owner.as_ref().and_then(WeakOwner::upgrade) {
+                    owner.with(|| on_save.run(()));
+                }
+            }
+        });
+    }
+
     let compilation_manager = expect_context::<CompilationManager>();
     let color_mode = expect_context::<Signal<ColorMode>>();
 
     let cm = compilation_manager.clone();
     let diagnostics = Signal::derive(move || {
+        let cur = current_file.map(|f| f.get());
         cm.get_result()
             .get()
             .messages
             .iter()
+            .filter(|msg| match (&msg.file, &cur) {
+                (Some(file), Some(cur)) => {
+                    file.trim_start_matches("./") == cur.trim_start_matches("./")
+                }
+                (_, None) => true,
+                (None, Some(_)) => false,
+            })
             .cloned()
             .collect::<Vec<_>>()
+    });
+
+    let editor_handle = EditorHandle::new();
+
+    let on_jump = Callback::new(move |offset: usize| {
+        mobile_pane.set("editor");
+        request_animation_frame(move || editor_handle.jump_to(offset));
     });
 
     view! {
@@ -93,27 +132,35 @@ pub fn SplitEditorLayout(
             <div
                 node_ref=container_ref
                 style=move || format!("--split-width: {}%;", split_width.get())
-                class="flex-1 flex overflow-hidden relative min-h-0"
+                class="flex-1 flex flex-col lg:grid lg:grid-cols-[var(--split-width)_8px_minmax(0,1fr)] lg:grid-rows-[auto_minmax(0,1fr)] overflow-hidden relative min-h-0"
                 class:select-none=move || is_dragging.get()
             >
                 <div
-                    class="h-full w-full lg:w-[var(--split-width)] lg:shrink-0 lg:block min-w-0"
+                    class="flex-1 flex flex-col lg:grid lg:grid-rows-subgrid lg:row-span-2 lg:col-start-1 min-w-0 min-h-0"
                     class:hidden=move || mobile_pane.get() != "editor"
                 >
-                    <Editor
-                        contents
-                        name="statement-editor"
-                        readonly
-                        ctrl_enter
-                        on_change
-                        kb_mode
-                        diagnostics=diagnostics
-                        color_mode=color_mode
-                        attr:class="h-full"
-                    />
+                    <div class="shrink-0 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-3 py-2 bg-base-100 border-b border-base-300">
+                        {toolbar}
+                    </div>
+                    <div class="flex-1 min-h-0 h-full overflow-hidden">
+                        <Editor
+                            value
+                            on_change=Some(on_change)
+                            name="statement-editor"
+                            readonly
+                            ctrl_enter
+                            on_save=on_save
+                            kb_mode
+                            diagnostics=diagnostics
+                            handle=editor_handle
+                            reset_key=reset_key
+                            color_mode=color_mode
+                            attr:class="h-full"
+                        />
+                    </div>
                 </div>
                 <div
-                    class="hidden lg:flex w-2 shrink-0 cursor-ew-resize hover:bg-primary/40 active:bg-primary transition-colors bg-base-300 h-full z-10 items-center justify-center touch-none"
+                    class="hidden lg:flex lg:row-span-2 lg:col-start-2 w-2 cursor-ew-resize hover:bg-primary/40 active:bg-primary transition-colors bg-base-300 h-full z-10 items-center justify-center touch-none"
                     on:pointerdown=move |ev: web_sys::PointerEvent| {
                         ev.prevent_default();
                         is_dragging.set(true);
@@ -122,13 +169,16 @@ pub fn SplitEditorLayout(
                     <div class="w-0.5 h-8 rounded-full bg-base-content/30" />
                 </div>
                 <div
-                    class="h-full w-full lg:flex-1 lg:block min-w-0"
+                    class="flex-1 flex flex-col lg:grid lg:grid-rows-subgrid lg:row-span-2 lg:col-start-3 min-w-0 min-h-0 bg-base-200"
                     class:hidden=move || mobile_pane.get() != "preview"
                 >
                     <CompilationResults
                         results=compilation_manager.get_result()
                         status=compilation_manager.get_status()
-                        class="h-full"
+                        isc_source=isc_source
+                        current_file=current_file
+                        on_jump=Some(on_jump)
+                        class="flex-1 min-h-0 lg:contents"
                     />
                 </div>
             </div>

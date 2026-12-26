@@ -1,10 +1,12 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use common::admin::UpdateTaskFilesRequest;
 use common::statement_version::StatementVersion;
 use common::task::Task;
 use futures::StreamExt;
+use leptos::either::EitherOf3;
 use leptos::ev;
 use leptos::prelude::*;
 use leptos::server::codee::string::JsonSerdeCodec;
@@ -19,7 +21,7 @@ use crate::compilation_manager::CompilationManager;
 use crate::edit::layout::SplitEditorLayout;
 use crate::editor::{KeyboardMode, KeyboardModeSelect};
 use crate::header::Header;
-use crate::util::Icon;
+use crate::util::{ErrorPage, Icon, LoadError, LoadingState};
 use crate::{show_error, show_success};
 
 fn is_editable_file(path: &str) -> bool {
@@ -47,6 +49,82 @@ fn is_editable_file(path: &str) -> bool {
     filename == "gen"
 }
 
+#[derive(Clone)]
+struct LoadedTask {
+    task: Task,
+    editable_files: Vec<(String, String)>,
+    binary_files: HashMap<String, Vec<u8>>,
+}
+
+#[derive(Clone)]
+struct EditableFile {
+    path: String,
+    saved: RwSignal<String>,
+    current: RwSignal<String>,
+}
+
+impl EditableFile {
+    fn new(path: String, content: String) -> Self {
+        Self {
+            path,
+            saved: RwSignal::new(content.clone()),
+            current: RwSignal::new(content),
+        }
+    }
+
+    fn is_modified(&self) -> bool {
+        self.current.with(|c| self.saved.with(|s| c != s))
+    }
+}
+
+async fn load_task(task_id: i64) -> Result<LoadedTask, String> {
+    let task_url = format!("/api/tasks/{task_id}");
+    let sv_url = format!("/api/tasks/{task_id}/statement_versions/latest");
+    let (task, sv) = futures::future::try_join(
+        api_get::<Task>(&task_url),
+        api_get::<StatementVersion>(&sv_url),
+    )
+    .await
+    .map_err(|e| format!("Failed to fetch task files: {e}"))?;
+
+    let mut futures = futures::stream::FuturesUnordered::new();
+    for (key, hash) in sv.content_manifest {
+        futures.push(async move {
+            let name = key.rsplit('/').next().unwrap_or(&key);
+            let bytes = file_get(&hash, name).await?;
+            Ok::<_, common::error::Error>((key, bytes))
+        });
+    }
+
+    let mut editable_files = Vec::new();
+    let mut binary_files = HashMap::new();
+    while let Some(res) = futures.next().await {
+        let (path, bytes) = res.map_err(|e| format!("Failed to fetch statement files: {e}"))?;
+        if is_editable_file(&path) {
+            let text = common::normalize_newlines(&String::from_utf8_lossy(&bytes));
+            editable_files.push((path, text));
+        } else {
+            binary_files.insert(path, bytes);
+        }
+    }
+    editable_files.sort_by(|a, b| a.0.cmp(&b.0));
+
+    Ok(LoadedTask {
+        task,
+        editable_files,
+        binary_files,
+    })
+}
+
+fn back_to_tasks_button() -> AnyView {
+    view! {
+        <A href="/admin/tasks" attr:class="btn btn-ghost btn-sm">
+            "Back to Tasks"
+        </A>
+    }
+    .into_any()
+}
+
 #[component]
 pub fn AdminEditTaskPage() -> impl IntoView {
     let params = use_params_map();
@@ -55,337 +133,330 @@ pub fn AdminEditTaskPage() -> impl IntoView {
             .read()
             .get("task")
             .and_then(|s| s.parse::<i64>().ok())
-            .expect("task param")
     });
 
-    let task = LocalResource::<Option<Task>>::new(move || async move {
-        let url = format!("/api/tasks/{}", task_id.get());
-        match api_get(&url).await {
-            Ok(task) => Some(task),
-            Err(e) => {
-                show_error!("Failed to fetch task: {e}");
-                None
+    view! {
+        <For each=move || [task_id.get()] key=|t| *t let:task_id>
+            {match task_id {
+                Some(task_id) => view! { <AdminEditTaskPageInner task_id /> }.into_any(),
+                None => view! { <ErrorPage title="Invalid task parameter." /> }.into_any(),
+            }}
+        </For>
+    }
+}
+
+#[component]
+fn AdminEditTaskPageInner(task_id: i64) -> impl IntoView {
+    let loaded = LocalResource::new(move || async move {
+        match load_task(task_id).await {
+            Ok(data) => Ok(data),
+            Err(msg) => {
+                show_error!("{msg}");
+                Err(())
             }
         }
     });
 
-    let statement_version = LocalResource::<Option<StatementVersion>>::new(move || async move {
-        let url = format!("/api/tasks/{}/statement_versions/latest", task_id.get());
-        match api_get(&url).await {
-            Ok(files) => Some(files),
-            Err(e) => {
-                show_error!("Failed to fetch statement files: {e}");
-                None
+    move || match loaded.get() {
+        None => EitherOf3::A(view! {
+            <div class="h-screen flex flex-col">
+                <Header
+                    title=Signal::derive(|| "Admin Edit: Loading...".to_string())
+                    left_action=back_to_tasks_button()
+                />
+                <LoadingState message="Loading files..." class="flex-1" />
+            </div>
+        }),
+        Some(Err(())) => EitherOf3::B(view! {
+            <div class="h-screen flex flex-col">
+                <Header
+                    title=Signal::derive(|| "Admin Edit".to_string())
+                    left_action=back_to_tasks_button()
+                />
+                <LoadError
+                    message="Failed to load task files."
+                    on_retry=Callback::new(move |_| {
+                        loaded.set(None);
+                        loaded.refetch();
+                    })
+                    class="flex-1"
+                />
+            </div>
+        }),
+        Some(Ok(data)) => EitherOf3::C(view! { <AdminEditTaskEditor task_id data /> }),
+    }
+}
+
+#[component]
+fn AdminEditTaskEditor(task_id: i64, data: LoadedTask) -> impl IntoView {
+    let task_name = data.task.name;
+    let files = Arc::new(
+        data.editable_files
+            .into_iter()
+            .map(|(path, content)| EditableFile::new(path, content))
+            .collect::<Vec<_>>(),
+    );
+
+    let initial_idx = files
+        .iter()
+        .position(|f| f.path.ends_with("statement.typ"))
+        .unwrap_or(0);
+    let selected_idx = RwSignal::new(initial_idx);
+    let saving = RwSignal::new(false);
+
+    let active_path = Signal::derive({
+        let files = files.clone();
+        move || {
+            files
+                .get(selected_idx.get())
+                .map(|f| f.path.clone())
+                .unwrap_or_default()
+        }
+    });
+
+    let active_content = Signal::derive({
+        let files = files.clone();
+        move || {
+            files
+                .get(selected_idx.get())
+                .map(|f| f.current.get())
+                .unwrap_or_default()
+        }
+    });
+
+    let on_change = Callback::new({
+        let files = files.clone();
+        move |new_text: String| {
+            if let Some(f) = files.get(selected_idx.get_untracked()) {
+                f.current.maybe_update(|x| {
+                    if *x != new_text {
+                        *x = new_text;
+                        true
+                    } else {
+                        false
+                    }
+                });
             }
         }
-    });
-
-    let all_files = LocalResource::new(move || async move {
-        let sv = statement_version.read();
-        let Some(Some(sv)) = sv.as_ref() else {
-            return None;
-        };
-
-        let futures = futures::stream::FuturesUnordered::new();
-        for (key, value) in &sv.content_manifest {
-            let key = key.clone();
-            let value = value.clone();
-            futures.push(async move {
-                let name = key.rsplit('/').next().unwrap_or(&key);
-                let mut content = file_get(&value, name).await?;
-                if key.to_ascii_lowercase().ends_with(".typ") {
-                    content = common::normalize_utf8_newlines(content);
-                }
-                Ok((key, content))
-            });
-        }
-
-        let results: Vec<Result<(String, Vec<u8>), common::error::Error>> = futures.collect().await;
-        let results: Result<HashMap<String, Vec<u8>>, common::error::Error> =
-            results.into_iter().collect();
-
-        match results {
-            Ok(map) => Some(map),
-            Err(e) => {
-                show_error!("Failed to fetch statement files: {e}");
-                None
-            }
-        }
-    });
-
-    let all_files_str = Memo::new(move |_| {
-        all_files
-            .get()
-            .flatten()
-            .map(|files| {
-                files
-                    .into_iter()
-                    .filter(|(k, _)| is_editable_file(k))
-                    .map(|(k, v)| (k, common::normalize_newlines(&String::from_utf8_lossy(&v))))
-                    .collect::<HashMap<String, String>>()
-            })
-            .unwrap_or_default()
-    });
-
-    let selected_file = RwSignal::new(String::new());
-    let overrides = RwSignal::new(HashMap::<String, String>::new());
-    let current_content = RwSignal::new(String::new());
-    let loading = RwSignal::new(true);
-
-    Effect::new(move |_| {
-        if let Some(Some(files)) = all_files.get() {
-            if selected_file.get_untracked().is_empty() {
-                let first = files
-                    .keys()
-                    .find(|k| k.ends_with("statement.typ"))
-                    .or_else(|| files.keys().next())
-                    .cloned()
-                    .unwrap_or_default();
-                selected_file.set(first);
-            }
-            loading.set(false);
-        }
-    });
-
-    // When current_content changes, update overrides
-    Effect::new(move |_| {
-        let content = current_content.get();
-        let file = selected_file.get_untracked();
-        if !file.is_empty() {
-            overrides.update(|o| {
-                o.insert(file, content);
-            });
-        }
-    });
-
-    // When selected_file changes, load from overrides or all_files_str
-    Effect::new(move |_| {
-        let file = selected_file.get();
-        if file.is_empty() {
-            return;
-        }
-        let content = overrides
-            .with_untracked(|o| o.get(&file).cloned())
-            .or_else(|| all_files_str.with(|a| a.get(&file).cloned()))
-            .unwrap_or_default();
-        current_content.set(content);
     });
 
     let compilation_manager = expect_context::<CompilationManager>();
-    on_cleanup({
-        let cm = compilation_manager.clone();
-        move || cm.reset()
-    });
-
+    compilation_manager.reset();
+    {
+        let mut inputs: HashMap<PathBuf, Signal<Vec<u8>>> = data
+            .binary_files
+            .into_iter()
+            .map(|(path, bytes)| (PathBuf::from(path), Signal::stored(bytes)))
+            .collect();
+        for f in files.iter() {
+            let current = f.current;
+            inputs.insert(
+                PathBuf::from(&f.path),
+                Signal::derive(move || current.with(|s| s.as_bytes().to_vec())),
+            );
+        }
+        compilation_manager.set_inputs(inputs);
+        compilation_manager.set_load_cjk_fonts(true);
+    }
     {
         let compilation_manager = compilation_manager.clone();
+        let files = files.clone();
         Effect::new(move |_| {
-            if let Some(Some(files)) = all_files.get() {
-                let mut inputs = files
-                    .iter()
-                    .map(|(k, v)| {
-                        let v = v.clone();
-                        (PathBuf::from(k), Signal::derive(move || v.clone()))
-                    })
-                    .collect::<HashMap<_, _>>();
-
-                // Apply all overrides to compilation inputs
-                overrides.with(|o| {
-                    for (file, content) in o {
-                        inputs.insert(
-                            PathBuf::from(file),
-                            Signal::derive({
-                                let content = content.clone();
-                                move || content.as_bytes().to_vec()
-                            }),
-                        );
-                    }
-                });
-
-                compilation_manager.set_inputs(inputs);
-                compilation_manager.set_load_cjk_fonts(true);
-                compilation_manager.do_compile(false);
+            for f in files.iter() {
+                f.current.track();
             }
+            compilation_manager.do_compile(false);
+        });
+    }
+    {
+        let compilation_manager = compilation_manager.clone();
+        on_cleanup(move || {
+            compilation_manager.reset();
         });
     }
 
-    let is_modified = Memo::new(move |_| {
-        overrides.with(|o| {
-            o.iter().any(|(path, content)| {
-                all_files_str.with(|a| a.get(path).map(|s| s != content).unwrap_or(true))
-            })
-        })
+    let is_modified = Memo::new({
+        let files = files.clone();
+        move |_| files.iter().any(EditableFile::is_modified)
     });
 
     let _ = use_event_listener(
         window(),
         ev::beforeunload,
         move |ev: web_sys::BeforeUnloadEvent| {
-            if is_modified.get() {
+            if is_modified.get_untracked() {
                 ev.prevent_default();
                 ev.set_return_value("You have unsaved changes.");
             }
         },
     );
 
-    let do_save = move || {
-        spawn_local_scoped(async move {
-            let task_id = task_id.get_untracked();
-            let modified_files = overrides.with_untracked(|o| {
-                o.iter()
-                    .filter(|(path, content)| {
-                        all_files_str.with(|a| a.get(*path).map(|s| s != *content).unwrap_or(true))
-                    })
-                    .map(|(path, content)| (path.clone(), content.as_bytes().to_vec()))
-                    .collect::<Vec<_>>()
-            });
-
-            if modified_files.is_empty() {
+    let save_pending = RwSignal::new(false);
+    let save_all = Callback::new({
+        let files = files.clone();
+        move |()| {
+            if saving.try_get_untracked() == Some(true) {
+                let _ = save_pending.try_set(true);
+                return;
+            }
+            if is_modified.try_get_untracked() != Some(true) {
                 return;
             }
 
-            let payload = UpdateTaskFilesRequest {
-                task_id,
-                files: modified_files,
-            };
+            let files = files.clone();
+            saving.set(true);
 
-            match api_post("/api/admin/update_task_files", &payload).await {
-                Ok(()) => {
-                    show_success!("Saved all modified files");
-                    overrides.set(HashMap::new());
-                    statement_version.refetch();
-                }
-                Err(e) => {
-                    show_error!("Failed to save files: {e}");
-                }
-            }
-        });
-    };
+            spawn_local_scoped(async move {
+                let mut saved_any = false;
+                let mut failed = false;
+                loop {
+                    let _ = save_pending.try_set(false);
+                    let modified: Vec<(EditableFile, String)> = files
+                        .iter()
+                        .filter_map(|f| {
+                            let current = f.current.try_get_untracked()?;
+                            let saved = f.saved.try_get_untracked()?;
+                            (current != saved).then(|| (f.clone(), current))
+                        })
+                        .collect();
 
-    let on_change = Box::new(move || {});
+                    if modified.is_empty() {
+                        break;
+                    }
+
+                    let payload = UpdateTaskFilesRequest {
+                        task_id,
+                        files: modified
+                            .iter()
+                            .map(|(f, content)| (f.path.clone(), content.as_bytes().to_vec()))
+                            .collect(),
+                    };
+
+                    match api_post("/api/admin/update_task_files", &payload).await {
+                        Ok(()) => {
+                            saved_any = true;
+                            for (f, content) in modified {
+                                let _ = f.saved.try_set(content);
+                            }
+                        }
+                        Err(e) => {
+                            failed = true;
+                            show_error!("Failed to save files: {e}");
+                            break;
+                        }
+                    }
+
+                    if save_pending.try_get_untracked() != Some(true) {
+                        break;
+                    }
+                }
+
+                if saved_any && !failed {
+                    if is_modified.try_get_untracked() == Some(true) {
+                        show_success!("Saved previous changes; newer edits are still unsaved");
+                    } else {
+                        show_success!("Saved all modified files");
+                    }
+                }
+
+                let _ = saving.try_set(false);
+            });
+        }
+    });
+
     let ctrl_enter = {
         let cm = compilation_manager.clone();
         Box::new(move || {
             cm.do_compile(true);
-            do_save();
+            save_all.run(());
         })
     };
 
-    let editable_files = Signal::derive(move || {
-        all_files
-            .get()
-            .flatten()
-            .map(|files| {
-                let mut keys: Vec<_> = files
-                    .keys()
-                    .filter(|k| is_editable_file(k))
-                    .cloned()
-                    .collect();
-                keys.sort();
-                keys
-            })
-            .unwrap_or_default()
-    });
-
-    let title = Signal::derive(move || {
-        format!(
-            "Admin Edit: {}",
-            task.get()
-                .flatten()
-                .map(|t| t.name)
-                .unwrap_or_else(|| "Loading...".to_string())
-        )
+    let title = Signal::derive(move || format!("Admin Edit: {task_name}"));
+    let readonly = Signal::derive({
+        let empty = files.is_empty();
+        move || empty
     });
 
     let (kb_mode, set_kb_mode, _) =
         use_local_storage::<KeyboardMode, JsonSerdeCodec>("typst-translation-kb-mode");
 
     view! {
-        <div class="flex justify-center items-center h-screen" class:hidden=move || !loading.get()>
-            <span class="loading loading-spinner loading-lg"></span>
-            <span class="ml-2">"Loading files..."</span>
-        </div>
-        <div class="h-screen flex flex-col" class:hidden=move || loading.get()>
-            <Header
-                title
-                left_action=view! {
-                    <A href="/admin/tasks" attr:class="btn btn-ghost btn-sm">
-                        "Back to Tasks"
-                    </A>
-                }
-                    .into_any()
-            />
-            <div class="shrink-0 bg-base-200/70 border-b border-base-300 px-4 py-2 flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
-                <div class="flex flex-wrap items-center gap-3 whitespace-nowrap">
-                    <KeyboardModeSelect kb_mode set_kb_mode />
-                    {move || {
-                        if !is_modified.get() {
-                            view! {
-                                <div class="flex items-center gap-1 text-success">
-                                    <Icon icon=icondata::MdiContentSaveCheckOutline />
-                                    <span class="text-sm font-medium">"Saved"</span>
-                                </div>
-                            }
-                        } else {
-                            view! {
-                                <div class="flex items-center gap-1 text-warning">
-                                    <Icon icon=icondata::FiLoader />
-                                    <span class="text-sm font-medium">"Unsaved changes"</span>
-                                </div>
-                            }
-                        }
-                    }}
-                </div>
-                <div class="flex flex-wrap items-center gap-2 min-w-0">
-                    <select
-                        class="select select-bordered select-sm w-auto max-w-full"
-                        on:change=move |ev| {
-                            selected_file.set(event_target_value(&ev));
-                        }
-                    >
-                        <For each=move || editable_files.get() key=|k| k.clone() let:file_path>
-                            {
-                                let f1 = file_path.clone();
-                                let f2 = file_path.clone();
-                                let f = file_path.clone();
+        <div class="h-screen flex flex-col">
+            <Header title left_action=back_to_tasks_button() />
+            <SplitEditorLayout
+                value=active_content
+                on_change
+                readonly
+                ctrl_enter
+                on_save=save_all
+                current_file=Some(active_path)
+                reset_key=Some(active_path)
+                kb_mode=kb_mode
+                toolbar=view! {
+                    <div class="flex flex-wrap items-center gap-3 whitespace-nowrap">
+                        <KeyboardModeSelect kb_mode set_kb_mode />
+                        {move || {
+                            if !is_modified.get() {
                                 view! {
-                                    <option value=f1 selected=move || { selected_file.get() == f2 }>
-                                        {move || {
-                                            let is_file_modified = overrides
-                                                .with(|o| {
-                                                    o.get(&f)
-                                                        .map(|content| {
-                                                            all_files_str
-                                                                .with(|a| a.get(&f).map(|s| s != content).unwrap_or(true))
-                                                        })
-                                                        .unwrap_or(false)
-                                                });
-                                            if is_file_modified {
-                                                format!("● {}", f)
-                                            } else {
-                                                f.clone()
-                                            }
-                                        }}
-                                    </option>
+                                    <div class="flex items-center gap-1 text-success">
+                                        <Icon icon=icondata::MdiContentSaveCheckOutline />
+                                        <span class="text-sm font-medium">"Saved"</span>
+                                    </div>
+                                }
+                            } else {
+                                view! {
+                                    <div class="flex items-center gap-1 text-warning">
+                                        <Icon icon=icondata::FiLoader />
+                                        <span class="text-sm font-medium">"Unsaved changes"</span>
+                                    </div>
                                 }
                             }
-                        </For>
-                    </select>
-                    <button
-                        class="btn btn-primary btn-sm shrink-0"
-                        on:click=move |_| do_save()
-                        disabled=move || !is_modified.get()
-                    >
-                        "Save All"
-                    </button>
-                </div>
-            </div>
-            <SplitEditorLayout
-                contents=current_content
-                readonly=Memo::new(|_| false)
-                on_change
-                ctrl_enter
-                kb_mode=kb_mode
+                        }}
+                    </div>
+                    <div class="flex flex-wrap items-center gap-2 min-w-0">
+                        <select
+                            class="select select-bordered select-sm w-auto max-w-full"
+                            disabled=files.is_empty()
+                            prop:value=move || selected_idx.get().to_string()
+                            on:change=move |ev| {
+                                if let Ok(idx) = event_target_value(&ev).parse::<usize>() {
+                                    selected_idx.set(idx);
+                                }
+                            }
+                        >
+                            {files
+                                .iter()
+                                .enumerate()
+                                .map(|(idx, f)| {
+                                    let f = f.clone();
+                                    view! {
+                                        <option
+                                            value=idx.to_string()
+                                            selected=move || selected_idx.get() == idx
+                                        >
+                                            {move || {
+                                                if f.is_modified() {
+                                                    format!("● {}", f.path)
+                                                } else {
+                                                    f.path.clone()
+                                                }
+                                            }}
+                                        </option>
+                                    }
+                                })
+                                .collect_view()}
+                        </select>
+                        <button
+                            class="btn btn-primary btn-sm shrink-0"
+                            on:click=move |_| save_all.run(())
+                            disabled=move || !is_modified.get() || saving.get()
+                        >
+                            "Save All"
+                        </button>
+                    </div>
+                }
+                    .into_any()
             />
         </div>
     }

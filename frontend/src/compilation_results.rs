@@ -3,21 +3,28 @@ use std::time::Duration;
 use leptos::prelude::*;
 use leptos::server::codee::string::JsonSerdeCodec;
 use leptos::task::spawn_local_scoped;
+use leptos_use_color_mode::ColorMode;
 use leptos_use_storage::use_local_storage;
 use tracing::info;
 use wasm_bindgen::JsCast;
 use web_sys::HtmlAnchorElement;
 
 use crate::compilation_manager::{CompilationManager, CompilationStatus};
+use crate::editor::{Editor, KeyboardMode};
 use crate::show_error;
 use crate::typst::{TypstCompilationMessage, TypstCompilationResult};
 use crate::util::Icon;
 
 const PREVIEW: &str = "preview";
 const MESSAGES: &str = "messages";
+const ISC: &str = "isc";
 
 #[component]
-fn CompilationMessage(message: Signal<TypstCompilationMessage>) -> impl IntoView {
+fn CompilationMessage(
+    message: Signal<TypstCompilationMessage>,
+    current_file: Option<Signal<String>>,
+    on_jump: Option<Callback<usize>>,
+) -> impl IntoView {
     let alert_class = move || {
         if message.read().is_fatal {
             "text-error"
@@ -32,6 +39,12 @@ fn CompilationMessage(message: Signal<TypstCompilationMessage>) -> impl IntoView
             "WARNING"
         }
     };
+    let is_current_file = move || match (message.read().file.as_deref(), current_file) {
+        (Some(f), Some(cur)) => f.trim_start_matches("./") == cur.read().trim_start_matches("./"),
+        (None, _) => false,
+        (Some(_), None) => true,
+    };
+    let can_jump = move || on_jump.is_some() && is_current_file();
     let location = move || {
         let m = message.get();
         let pos = if let (Some(l), Some(c)) = (m.line, m.column) {
@@ -46,11 +59,23 @@ fn CompilationMessage(message: Signal<TypstCompilationMessage>) -> impl IntoView
         }
     };
     view! {
-        <div class="mb-2 text-sm rounded px-2 py-1.5 -mx-2">
+        <div
+            class="mb-2 text-sm rounded px-2 py-1.5 -mx-2 transition-colors"
+            class:cursor-pointer=can_jump
+            class:hover:bg-base-200=can_jump
+            title=move || can_jump().then_some("Jump to location in editor")
+            on:click=move |_| {
+                if can_jump() && let Some(on_jump) = on_jump {
+                    on_jump.run(message.read_untracked().span.start);
+                }
+            }
+        >
             <div>
                 <strong class=alert_class>{msg}</strong>
                 <span class="opacity-70 mx-1">"@"</span>
-                <code class="bg-base-200 px-1 rounded">{location}</code>
+                <code class="bg-base-200 px-1 rounded" class:underline=can_jump>
+                    {location}
+                </code>
                 <span class="ml-2">{move || message.get().message.to_string()}</span>
             </div>
             {move || {
@@ -123,9 +148,18 @@ fn create_svg_blob_url(svg: &str) -> Option<String> {
 pub fn CompilationResults(
     #[prop(into)] results: Signal<TypstCompilationResult>,
     #[prop(into)] status: Signal<CompilationStatus>,
+    #[prop(default = None)] isc_source: Option<Signal<Option<String>>>,
+    #[prop(default = None)] current_file: Option<Signal<String>>,
+    #[prop(default = None)] on_jump: Option<Callback<usize>>,
     #[prop(optional, into)] class: Option<String>,
 ) -> impl IntoView {
     let (tab, set_tab) = signal(PREVIEW.to_string());
+    let show_isc = Signal::derive(move || isc_source.and_then(|s| s.get()).is_some());
+    Effect::new(move || {
+        if !show_isc.get() && tab.get_untracked() == ISC {
+            set_tab.set(PREVIEW.to_string());
+        }
+    });
     let (raw_zoom, set_zoom, _) =
         use_local_storage::<u32, JsonSerdeCodec>("typst-translation-preview-zoom");
     let zoom = Signal::derive(move || {
@@ -266,6 +300,15 @@ pub fn CompilationResults(
                             format!("badge badge-sm {}", badge_class.get())
                         }>{num_messages}</span>
                     </button>
+                    <Show when=move || show_isc.get()>
+                        <button
+                            class="tab"
+                            class:tab-active=move || tab.get() == ISC
+                            on:click=move |_| set_tab.set(ISC.to_string())
+                        >
+                            "ISC"
+                        </button>
+                    </Show>
                 </div>
                 <div class="flex items-center gap-2">
                     {move || match status.get() {
@@ -341,44 +384,74 @@ pub fn CompilationResults(
                     </button>
                 </div>
             </div>
-            <div class="flex-1 min-h-0 overflow-auto p-4">
-                <div
-                    class="transition-opacity"
-                    class:hidden=move || tab.get() != PREVIEW
-                    class:opacity-60=move || results.read().document.is_none()
-                >
-                    <For each=move || 0..page_count.get() key=|x| *x let(idx)>
-                        <div
-                            class="page-svg-container bg-white shadow-sm mb-4 mx-auto"
-                            style=move || {
-                                let z = zoom.get();
-                                format!("width: {z}%; max-width: {}px;", (896 * z) / 100)
-                            }
-                        >
-                            <img
-                                src=move || {
-                                    last_svg_urls.read().get(idx).cloned().unwrap_or_default()
+            <div class="flex-1 min-h-0 flex flex-col overflow-hidden bg-base-200">
+                <div class="flex-1 min-h-0 overflow-auto p-4" class:hidden=move || tab.get() == ISC>
+                    <div
+                        class="transition-opacity"
+                        class:hidden=move || tab.get() != PREVIEW
+                        class:opacity-60=move || results.read().document.is_none()
+                    >
+                        <For each=move || 0..page_count.get() key=|x| *x let(idx)>
+                            <div
+                                class="page-svg-container bg-white shadow-sm mb-4 mx-auto"
+                                style=move || {
+                                    let z = zoom.get();
+                                    format!("width: {z}%; max-width: {}px;", (896 * z) / 100)
                                 }
-                                alt=format!("Page {}", idx + 1)
-                                class="w-full h-auto block select-none"
-                                draggable="false"
+                            >
+                                <img
+                                    src=move || {
+                                        last_svg_urls.read().get(idx).cloned().unwrap_or_default()
+                                    }
+                                    alt=format!("Page {}", idx + 1)
+                                    class="w-full h-auto block select-none"
+                                    draggable="false"
+                                />
+                            </div>
+                        </For>
+                    </div>
+                    <div
+                        class:hidden=move || tab.get() != MESSAGES
+                        class="bg-base-100 p-4 rounded-lg shadow-inner"
+                    >
+                        <For each=move || { 0..results.read().messages.len() } key=|x| *x let(idx)>
+                            <CompilationMessage
+                                message=Signal::derive(move || {
+                                    results.read().messages.get(idx).cloned().unwrap_or_default()
+                                })
+                                current_file=current_file
+                                on_jump=on_jump
                             />
-                        </div>
-                    </For>
+                        </For>
+                        <Show when=move || results.read().messages.is_empty()>
+                            <p class="text-success text-center italic">
+                                "No compilation messages."
+                            </p>
+                        </Show>
+                    </div>
                 </div>
-                <div
-                    class:hidden=move || tab.get() != MESSAGES
-                    class="bg-base-100 p-4 rounded-lg shadow-inner"
-                >
-                    <For each=move || { 0..results.read().messages.len() } key=|x| *x let(idx)>
-                        <CompilationMessage message=Signal::derive(move || {
-                            results.read().messages.get(idx).cloned().unwrap_or_default()
-                        }) />
-                    </For>
-                    <Show when=move || results.read().messages.is_empty()>
-                        <p class="text-success text-center italic">"No compilation messages."</p>
-                    </Show>
-                </div>
+                {isc_source
+                    .is_some()
+                    .then(|| {
+                        let color_mode = expect_context::<Signal<ColorMode>>();
+                        view! {
+                            <div
+                                class="flex-1 min-h-0 h-full overflow-hidden"
+                                class:hidden=move || tab.get() != ISC
+                            >
+                                <Editor
+                                    value=Signal::derive(move || {
+                                        isc_source.and_then(|s| s.get()).unwrap_or_default()
+                                    })
+                                    name="isc-reference"
+                                    readonly=Signal::derive(|| true)
+                                    kb_mode=Signal::derive(|| KeyboardMode::Standard)
+                                    color_mode=color_mode
+                                    attr:class="h-full"
+                                />
+                            </div>
+                        }
+                    })}
             </div>
         </div>
     }

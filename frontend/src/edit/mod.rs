@@ -403,7 +403,16 @@ pub fn EditPage() -> impl IntoView {
     let (kb_mode, set_kb_mode, _) =
         use_local_storage::<KeyboardMode, JsonSerdeCodec>("typst-translation-kb-mode");
 
-    let on_change = Box::new(move || {});
+    let on_change = Callback::new(move |new_text: String| {
+        contents.maybe_update(|x| {
+            if *x != new_text {
+                *x = new_text;
+                true
+            } else {
+                false
+            }
+        });
+    });
 
     let ctrl_enter = {
         let compilation_manager = compilation_manager.clone();
@@ -452,6 +461,22 @@ pub fn EditPage() -> impl IntoView {
         );
     });
 
+    let current_file = Signal::derive(move || {
+        task.get()
+            .flatten()
+            .map(|t| format!("{}/statement/statement.typ", t.name))
+            .unwrap_or_default()
+    });
+    let isc_source = Signal::derive(move || {
+        lang.get()
+            .flatten()
+            .flatten()
+            .is_some()
+            .then(|| isc_version.get())
+            .flatten()
+    });
+    let reset_key = Signal::derive(move || format!("{:?}", initialized_for.get()));
+
     view! {
         <Show when=move || invalid_params.get()>
             <ErrorPage title="Invalid task or language parameter." />
@@ -476,100 +501,114 @@ pub fn EditPage() -> impl IntoView {
                 }
                     .into_any()
             />
-            <div class="shrink-0 bg-base-200/70 border-b border-base-300 px-4 py-2 flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
-                <div class="flex flex-wrap items-center gap-3">
-                    <KeyboardModeSelect kb_mode set_kb_mode />
-                    <Show when=move || readonly.get() && can_edit.get()>
-                        <button class="btn btn-primary btn-sm" on:click=move |_| on_ask_edit()>
-                            "Edit"
-                        </button>
-                    </Show>
-                    <Show when=move || !readonly.get()>
-                        <div class="flex items-center gap-2 whitespace-nowrap">
-                            {move || {
-                                if saved.get() {
-                                    view! {
-                                        <div class="flex items-center gap-1 text-success">
-                                            <Icon icon=icondata::MdiContentSaveCheckOutline />
-                                            <span class="text-sm font-medium">"Saved"</span>
-                                        </div>
-                                    }
-                                } else {
-                                    view! {
-                                        <div class="flex items-center gap-1 text-warning">
-                                            <Icon icon=icondata::FiLoader />
-                                            <span class="text-sm font-medium">"Unsaved changes."</span>
-                                        </div>
-                                    }
-                                }
-                            }}
-                        </div>
-                        <div class="join">
-                            <Gemini
-                                task_id=Signal::derive(move || {
-                                    task.get().flatten().map(|x| x.id).unwrap_or_default()
-                                })
-                                lang_code=Signal::derive(move || {
-                                    lang.get()
-                                        .flatten()
-                                        .flatten()
-                                        .map(|x| x.code.clone())
-                                        .unwrap_or_default()
-                                })
-                                text=contents
-                            />
-                            <ResetIsc
-                                text=contents
-                                isc_version=Signal::derive(move || {
-                                    isc_version.get().unwrap_or_default()
-                                })
-                            />
-                        </div>
-                    </Show>
-                </div>
-                <div class="flex flex-wrap items-center gap-x-4 gap-y-2">
-                    <label class="flex items-center gap-2 text-sm whitespace-nowrap cursor-pointer">
-                        <span>"CJK fonts"</span>
-                        <input
-                            type="checkbox"
-                            class="toggle toggle-sm"
-                            checked=move || cjk_fonts_all.get()
-                            on:change=move |ev| {
-                                set_cjk_fonts_all.set(event_target_checked(&ev));
-                            }
-                        />
-                    </label>
-                    <Show when=move || !old_statement_versions.read().is_empty()>
-                        <div class="flex items-center gap-2 whitespace-nowrap">
-                            <span class="text-sm">"Compare ISC:"</span>
-                            <select
-                                class="select select-bordered select-xs w-auto max-w-44"
-                                aria-label="Compare ISC version"
-                                on:change=move |ev| {
-                                    selected_version.set(event_target_value(&ev));
-                                }
-                            >
-                                <option value=""></option>
-                                <For each=move || old_statement_versions.get() key=|x| x.id let:s>
-                                    <option value=move || {
-                                        s.created_at.to_string()
-                                    }>
-                                        {s.created_at.format("%Y-%m-%d %H:%M:%S").to_string()}
-                                    </option>
-                                </For>
-                            </select>
-                            <button
-                                class="btn btn-primary btn-xs"
-                                disabled=move || selected_version.get().is_empty()
-                                on:click=move |_| compare_versions.run(())
-                            >
-                                "Compare"
+            <SplitEditorLayout
+                value=contents
+                on_change
+                readonly
+                ctrl_enter
+                isc_source=Some(isc_source)
+                current_file=Some(current_file)
+                reset_key=Some(reset_key)
+                kb_mode=kb_mode
+                toolbar=view! {
+                    <div class="flex flex-wrap items-center gap-3">
+                        <KeyboardModeSelect kb_mode set_kb_mode />
+                        <Show when=move || readonly.get() && can_edit.get()>
+                            <button class="btn btn-primary btn-sm" on:click=move |_| on_ask_edit()>
+                                "Edit"
                             </button>
-                        </div>
-                    </Show>
-                </div>
-            </div>
-            <SplitEditorLayout contents readonly on_change ctrl_enter kb_mode=kb_mode />
+                        </Show>
+                        <Show when=move || !readonly.get()>
+                            <div class="flex items-center gap-2 whitespace-nowrap">
+                                {move || {
+                                    if saved.get() {
+                                        view! {
+                                            <div class="flex items-center gap-1 text-success">
+                                                <Icon icon=icondata::MdiContentSaveCheckOutline />
+                                                <span class="text-sm font-medium">"Saved"</span>
+                                            </div>
+                                        }
+                                    } else {
+                                        view! {
+                                            <div class="flex items-center gap-1 text-warning">
+                                                <Icon icon=icondata::FiLoader />
+                                                <span class="text-sm font-medium">"Unsaved changes."</span>
+                                            </div>
+                                        }
+                                    }
+                                }}
+                            </div>
+                            <div class="join">
+                                <Gemini
+                                    task_id=Signal::derive(move || {
+                                        task.get().flatten().map(|x| x.id).unwrap_or_default()
+                                    })
+                                    lang_code=Signal::derive(move || {
+                                        lang.get()
+                                            .flatten()
+                                            .flatten()
+                                            .map(|x| x.code.clone())
+                                            .unwrap_or_default()
+                                    })
+                                    text=contents
+                                />
+                                <ResetIsc
+                                    text=contents
+                                    isc_version=Signal::derive(move || {
+                                        isc_version.get().unwrap_or_default()
+                                    })
+                                />
+                            </div>
+                        </Show>
+                    </div>
+                    <div class="flex flex-wrap items-center gap-x-4 gap-y-2">
+                        <label class="flex items-center gap-2 text-sm whitespace-nowrap cursor-pointer">
+                            <span>"CJK fonts"</span>
+                            <input
+                                type="checkbox"
+                                class="toggle toggle-sm"
+                                checked=move || cjk_fonts_all.get()
+                                on:change=move |ev| {
+                                    set_cjk_fonts_all.set(event_target_checked(&ev));
+                                }
+                            />
+                        </label>
+                        <Show when=move || !old_statement_versions.read().is_empty()>
+                            <div class="flex items-center gap-2 whitespace-nowrap">
+                                <span class="text-sm">"Compare ISC:"</span>
+                                <select
+                                    class="select select-bordered select-xs w-auto max-w-44"
+                                    aria-label="Compare ISC version"
+                                    on:change=move |ev| {
+                                        selected_version.set(event_target_value(&ev));
+                                    }
+                                >
+                                    <option value=""></option>
+                                    <For
+                                        each=move || old_statement_versions.get()
+                                        key=|x| x.id
+                                        let:s
+                                    >
+                                        <option value=move || {
+                                            s.created_at.to_string()
+                                        }>
+                                            {s.created_at.format("%Y-%m-%d %H:%M:%S").to_string()}
+                                        </option>
+                                    </For>
+                                </select>
+                                <button
+                                    class="btn btn-primary btn-xs"
+                                    disabled=move || selected_version.get().is_empty()
+                                    on:click=move |_| compare_versions.run(())
+                                >
+                                    "Compare"
+                                </button>
+                            </div>
+                        </Show>
+                    </div>
+                }
+                    .into_any()
+            />
         </div>
     }
 }

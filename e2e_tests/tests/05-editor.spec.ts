@@ -40,6 +40,14 @@ test.describe('Translation Editor, Typst Preview, Gemini, Reset & Compare', () =
     await page.getByRole('button', { name: '125%' }).click();
     await expect(page.getByRole('button', { name: '100%' })).toBeVisible();
 
+    // ISC reference tab shows the original ISC statement and switches back to Preview.
+    await page.getByRole('button', { name: 'ISC', exact: true }).click();
+    await expect(page.locator('#isc-reference-editor .cm-content')).toContainText(
+      'First paragraph of alpha statement',
+    );
+    await page.getByRole('button', { name: 'Preview', exact: true }).click();
+    await expect(previewImg).toBeVisible();
+
     // Acquire edit lock.
     await page.getByRole('button', { name: 'Edit', exact: true }).click();
     await expect(

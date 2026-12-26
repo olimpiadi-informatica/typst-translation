@@ -1,4 +1,5 @@
 use leptos::prelude::*;
+use leptos::reactive::owner::WeakOwner;
 use leptos_use_color_mode::ColorMode;
 use serde::{Deserialize, Serialize};
 use strum::VariantArray;
@@ -21,6 +22,9 @@ extern "C" {
     #[wasm_bindgen(method, js_name = "setExec")]
     fn set_exec(this: &CM6Editor, exec: Function);
 
+    #[wasm_bindgen(method, js_name = "setSave")]
+    fn set_save(this: &CM6Editor, save: Function);
+
     #[wasm_bindgen(method, js_name = "setDark")]
     fn set_dark(this: &CM6Editor, dark: bool);
 
@@ -33,11 +37,17 @@ extern "C" {
     #[wasm_bindgen(method, js_name = "setText")]
     fn set_text(this: &CM6Editor, value: &str);
 
+    #[wasm_bindgen(method, js_name = "resetText")]
+    fn reset_text(this: &CM6Editor, value: &str);
+
     #[wasm_bindgen(method, js_name = "setKeymap")]
     fn set_keymap(this: &CM6Editor, kbh: &str);
 
     #[wasm_bindgen(method, js_name = "setDiagnostics")]
     fn set_diagnostics(this: &CM6Editor, diagnostics: JsValue);
+
+    #[wasm_bindgen(method, js_name = "jumpTo")]
+    fn jump_to(this: &CM6Editor, pos: usize);
 
     type CM6MergeView;
 
@@ -141,6 +151,36 @@ fn ensure_typst_parser_registered() {
     });
 }
 
+fn byte_to_utf16(text: &str, mut byte_offset: usize) -> usize {
+    byte_offset = byte_offset.min(text.len());
+    while byte_offset > 0 && !text.is_char_boundary(byte_offset) {
+        byte_offset -= 1;
+    }
+    text[..byte_offset].encode_utf16().count()
+}
+
+#[derive(Clone, Copy)]
+pub struct EditorHandle {
+    cm6: RwSignal<Option<CM6Editor>, LocalStorage>,
+}
+
+impl EditorHandle {
+    pub fn new() -> Self {
+        Self {
+            cm6: RwSignal::new_local(None),
+        }
+    }
+
+    pub fn jump_to(&self, byte_offset: usize) {
+        self.cm6.try_with_untracked(|x| {
+            if let Some(cm6) = x {
+                let text = cm6.get_text();
+                cm6.jump_to(byte_to_utf16(&text, byte_offset));
+            }
+        });
+    }
+}
+
 #[derive(Serialize)]
 struct JsDiagnostic {
     from: usize,
@@ -199,52 +239,64 @@ pub fn KeyboardModeSelect(
 
 #[component]
 pub fn Editor(
-    contents: RwSignal<String>,
+    #[prop(into)] value: Signal<String>,
+    #[prop(default = None)] on_change: Option<Callback<String>>,
     name: &'static str,
     #[prop(into)] readonly: Signal<bool>,
     #[prop(optional)] ctrl_enter: Option<Box<dyn Fn()>>,
-    #[prop(optional)] on_change: Option<Box<dyn Fn()>>,
+    #[prop(default = None)] on_save: Option<Callback<()>>,
     #[prop(into)] kb_mode: Signal<KeyboardMode>,
     #[prop(optional)] diagnostics: Option<Signal<Vec<crate::typst::TypstCompilationMessage>>>,
+    #[prop(optional)] handle: Option<EditorHandle>,
+    #[prop(default = None)] reset_key: Option<Signal<String>>,
     color_mode: Signal<ColorMode>,
 ) -> impl IntoView {
-    let cm6 = RwSignal::new_local(None::<CM6Editor>);
+    let cm6 = handle
+        .map(|h| h.cm6)
+        .unwrap_or_else(|| RwSignal::new_local(None));
     let closures = StoredValue::new_local(Vec::<Closure<dyn Fn()>>::new());
-
-    let onchange = move || {
-        cm6.try_with_untracked(|x: &Option<CM6Editor>| {
-            let Some(cm6) = x else {
-                return;
-            };
-            let data = cm6.get_text();
-            contents.try_maybe_update(|x| {
-                if *x != data {
-                    *x = data;
-                    (true, ())
-                } else {
-                    (false, ())
-                }
-            });
-        });
-        if let Some(on_change) = on_change.as_ref() {
-            on_change();
-        }
-    };
+    let owner = Owner::current().map(|o| o.downgrade());
 
     let id = format!("{name}-editor");
     let editor_div_ref = NodeRef::<leptos::html::Div>::new();
     editor_div_ref.on_load(move |el| {
+        fn wrap_with_owner(
+            owner: &Option<WeakOwner>,
+            stored: &mut Vec<Closure<dyn Fn()>>,
+            f: impl Fn() + 'static,
+        ) -> Function {
+            let owner = owner.clone();
+            let cb = Closure::<dyn Fn()>::new(move || {
+                if let Some(owner) = owner.as_ref().and_then(WeakOwner::upgrade) {
+                    owner.with(&f);
+                }
+            });
+            let func = cb.as_ref().unchecked_ref::<Function>().clone();
+            stored.push(cb);
+            func
+        }
+
         ensure_typst_parser_registered();
         let editor = CM6Editor::new(&el);
         let mut owned = Vec::new();
         if let Some(ctrl_enter) = ctrl_enter {
-            let cb = Closure::wrap(ctrl_enter);
-            editor.set_exec(cb.as_ref().unchecked_ref::<Function>().clone());
-            owned.push(cb);
+            editor.set_exec(wrap_with_owner(&owner, &mut owned, ctrl_enter));
         }
-        let cb = Closure::<dyn Fn()>::new(onchange);
-        editor.set_onchange(cb.as_ref().unchecked_ref::<Function>().clone());
-        owned.push(cb);
+        if let Some(on_save) = on_save {
+            editor.set_save(wrap_with_owner(&owner, &mut owned, move || {
+                on_save.run(());
+            }));
+        }
+        if let Some(on_change) = on_change {
+            editor.set_onchange(wrap_with_owner(&owner, &mut owned, move || {
+                let text = cm6
+                    .try_with_untracked(|x| x.as_ref().map(CM6Editor::get_text))
+                    .flatten();
+                if let Some(text) = text {
+                    on_change.run(text);
+                }
+            }));
+        }
         let _ = closures.try_set_value(owned);
         let _ = cm6.try_set(Some(editor));
     });
@@ -258,13 +310,52 @@ pub fn Editor(
         let _ = closures.try_update_value(Vec::clear);
     });
 
+    fn apply_diagnostics(
+        cm6: &CM6Editor,
+        msgs: &[crate::typst::TypstCompilationMessage],
+        text: &str,
+    ) {
+        let js_diagnostics = msgs
+            .iter()
+            .map(|msg| {
+                let from = byte_to_utf16(text, msg.span.start);
+                let to = byte_to_utf16(text, msg.span.end);
+                let mut message = msg.message.to_string();
+                for hint in &msg.hints {
+                    message.push_str("\nHint: ");
+                    message.push_str(hint);
+                }
+                JsDiagnostic {
+                    from,
+                    to,
+                    severity: if msg.is_fatal { "error" } else { "warning" },
+                    message,
+                }
+            })
+            .collect::<Vec<_>>();
+        cm6.set_diagnostics(serde_wasm_bindgen::to_value(&js_diagnostics).unwrap());
+    }
+
+    let initialized = StoredValue::new_local(false);
+    let last_reset_key = StoredValue::new_local(None::<String>);
     Effect::new(move |_| {
         cm6.with(|x| {
             let Some(cm6) = x else {
                 return;
             };
-            let text = contents.get();
-            if text != cm6.get_text() {
+            let text = value.get();
+            let key = reset_key.map(|k| k.get());
+            let should_reset =
+                !initialized.get_value() || last_reset_key.with_value(|prev| *prev != key);
+            if should_reset {
+                initialized.set_value(true);
+                last_reset_key.set_value(key);
+                cm6.reset_text(&text);
+                if let Some(diagnostics) = diagnostics {
+                    let msgs = diagnostics.get_untracked();
+                    apply_diagnostics(cm6, &msgs, &text);
+                }
+            } else if text != cm6.get_text() {
                 cm6.set_text(&text);
             }
         });
@@ -277,29 +368,8 @@ pub fn Editor(
                     return;
                 };
                 let msgs = diagnostics.get();
-                let text = contents.get_untracked();
-                let js_diagnostics = msgs
-                    .into_iter()
-                    .map(|msg| {
-                        let from = text
-                            .get(..msg.span.start)
-                            .unwrap_or(&text)
-                            .encode_utf16()
-                            .count();
-                        let to = text
-                            .get(..msg.span.end)
-                            .unwrap_or(&text)
-                            .encode_utf16()
-                            .count();
-                        JsDiagnostic {
-                            from,
-                            to,
-                            severity: if msg.is_fatal { "error" } else { "warning" },
-                            message: msg.message.to_string(),
-                        }
-                    })
-                    .collect::<Vec<_>>();
-                cm6.set_diagnostics(serde_wasm_bindgen::to_value(&js_diagnostics).unwrap());
+                let text = value.get_untracked();
+                apply_diagnostics(cm6, &msgs, &text);
             });
         });
     }
@@ -418,5 +488,19 @@ mod tests {
         assert!(ids.contains(&highlight_tag_id(typst::syntax::Tag::Heading)));
         assert!(ids.contains(&highlight_tag_id(typst::syntax::Tag::MathDelimiter)));
         assert!(ids.contains(&highlight_tag_id(typst::syntax::Tag::Comment)));
+    }
+
+    #[test]
+    fn byte_to_utf16_clamps_non_boundary_and_oob_offsets() {
+        let s = "aé😀b";
+        // 'a' (1B, 1 u16), 'é' (2B, 1 u16), '😀' (4B, 2 u16), 'b' (1B, 1 u16)
+        assert_eq!(byte_to_utf16(s, 0), 0);
+        assert_eq!(byte_to_utf16(s, 1), 1);
+        assert_eq!(byte_to_utf16(s, 2), 1); // inside 'é' -> clamps back to 1
+        assert_eq!(byte_to_utf16(s, 3), 2);
+        assert_eq!(byte_to_utf16(s, 5), 2); // inside '😀' -> clamps back to 2
+        assert_eq!(byte_to_utf16(s, 7), 4);
+        assert_eq!(byte_to_utf16(s, 8), 5);
+        assert_eq!(byte_to_utf16(s, 999), 5);
     }
 }
