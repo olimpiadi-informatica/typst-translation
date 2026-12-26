@@ -106,9 +106,7 @@ test.describe('Auth, roles, routing & impersonation', () => {
     server,
     page,
     api,
-    allowConsoleError,
   }) => {
-    allowConsoleError('status of 401');
     const seed = await seedBasicContest(api);
 
     // User logs in on a separate browser context.
@@ -120,8 +118,12 @@ test.describe('Auth, roles, routing & impersonation', () => {
     try {
       await loginAsUser(userPage, seed.alice.username, seed.alice.password);
 
-      // Admin logs in and rotates alice's password via JSONL upload.
+      // Admin logs in, impersonates alice, and rotates alice's password via JSONL upload.
       await loginAsAdmin(page);
+
+      const aliceRow = page.locator('tbody tr', { hasText: 'alice' }).first();
+      await aliceRow.getByRole('button', { name: 'Impersonate' }).click();
+      await expect(page.getByText('Impersonating:')).toBeVisible();
 
       const passwordCard = page.locator('.card', {
         hasText: 'Update Passwords (JSONL)',
@@ -137,6 +139,13 @@ test.describe('Auth, roles, routing & impersonation', () => {
       await passwordCard.getByRole('button', { name: 'Update' }).click();
       await expect(page.getByText('Passwords updated.')).toBeVisible();
       await expect(page.getByText('alice-new-password')).toBeVisible();
+
+      // Admin session survives stale impersonated login_epoch, while impersonation clears.
+      await page.reload();
+      await expect(
+        page.getByRole('heading', { name: 'Users Overview' }),
+      ).toBeVisible();
+      await expect(page.getByText('Impersonating:')).toHaveCount(0);
 
       // Alice's old session is invalidated on reload.
       await userPage.reload();
