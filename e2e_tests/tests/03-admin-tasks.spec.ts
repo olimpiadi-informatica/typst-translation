@@ -30,6 +30,7 @@ test.describe('Admin Tasks & AdminEditTaskPage', () => {
     // Import task ZIP.
     const importCard = page.locator('.card', { hasText: 'Import Task' });
     await importCard.locator('select').selectOption({ label: 'Practice Day' });
+    const selectedContestId = await importCard.locator('select').inputValue();
     const zipV1 = buildTaskZip('beta', { includePng: true });
     await importCard.locator('input[type="file"]').setInputFiles({
       name: 'beta.zip',
@@ -39,6 +40,8 @@ test.describe('Admin Tasks & AdminEditTaskPage', () => {
     await importCard.getByRole('button', { name: 'Import' }).click();
     await expect(page.getByText('Imported file: beta.zip')).toBeVisible();
     await expect(page.locator('td', { hasText: 'beta' })).toBeVisible();
+    // Refetch keeps the Import Task form mounted with the selected contest preserved.
+    await expect(importCard.locator('select')).toHaveValue(selectedContestId);
 
     // Re-importing without "Update existing tasks" fails.
     await importCard.locator('input[type="file"]').setInputFiles({
