@@ -1,7 +1,7 @@
 use leptos::prelude::*;
 use leptos_router::components::{A, ParentRoute, Route, Router, Routes};
 use leptos_router::path;
-use leptos_use::{ColorMode, UseColorModeOptions, use_color_mode_with_options};
+use leptos_use_color_mode::{ColorMode, UseColorModeOptions, use_color_mode_with_options};
 
 use crate::admin::edit_task::AdminEditTaskPage;
 use crate::admin::tasks::AdminTasksPage;

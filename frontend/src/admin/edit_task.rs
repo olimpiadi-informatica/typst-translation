@@ -11,8 +11,8 @@ use leptos::server::codee::string::JsonSerdeCodec;
 use leptos::task::spawn_local_scoped;
 use leptos_router::components::A;
 use leptos_router::hooks::use_params_map;
-use leptos_use::storage::use_local_storage;
-use leptos_use::use_event_listener;
+use leptos_use_event_listener::use_event_listener;
+use leptos_use_storage::use_local_storage;
 
 use crate::api_wrapper::{api_get, api_post, file_get};
 use crate::compilation_manager::CompilationManager;

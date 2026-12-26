@@ -1,5 +1,5 @@
 use leptos::prelude::*;
-use leptos_use::ColorMode;
+use leptos_use_color_mode::ColorMode;
 use serde::{Deserialize, Serialize};
 use strum::VariantArray;
 use wasm_bindgen::prelude::*;

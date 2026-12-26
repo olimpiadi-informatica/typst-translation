@@ -1,8 +1,9 @@
 use leptos::ev;
 use leptos::prelude::*;
 use leptos::server::codee::string::JsonSerdeCodec;
-use leptos_use::storage::use_local_storage;
-use leptos_use::{ColorMode, use_event_listener};
+use leptos_use_color_mode::ColorMode;
+use leptos_use_event_listener::use_event_listener;
+use leptos_use_storage::use_local_storage;
 
 use crate::compilation_manager::CompilationManager;
 use crate::compilation_results::CompilationResults;

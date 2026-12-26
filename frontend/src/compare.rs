@@ -1,7 +1,7 @@
 use common::statement_version::StatementVersion;
 use leptos::prelude::*;
 use leptos_router::hooks::{use_navigate, use_params_map};
-use leptos_use::ColorMode;
+use leptos_use_color_mode::ColorMode;
 
 use crate::api_wrapper::{api_get, file_get};
 use crate::editor::DiffViewer;

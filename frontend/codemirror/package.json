@@ -1,18 +1,18 @@
 {
   "dependencies": {
-    "@babel/runtime": "^7.24.5",
+    "@babel/runtime": "^7.29.20",
     "@replit/codemirror-emacs": "^6.1.0",
-    "@replit/codemirror-vim": "^6.3.0",
-    "@rollup/plugin-node-resolve": "^15.2.3",
-    "@rollup/plugin-terser": "^0.4.4",
-    "@rollup/plugin-typescript": "^11.1.6",
-    "@uiw/codemirror-theme-solarized": "^4.25.1",
+    "@replit/codemirror-vim": "^6.4.0",
+    "@rollup/plugin-node-resolve": "^16.1.0",
+    "@rollup/plugin-terser": "^1.1.0",
+    "@rollup/plugin-typescript": "^12.4.0",
+    "@uiw/codemirror-theme-solarized": "^4.25.15",
     "codemirror": "^6.0.2",
-    "@codemirror/lint": "^6.0.0",
-    "@codemirror/merge": "^6.10.2",
-    "rollup": "^4.22.4"
+    "@codemirror/lint": "^6.9.8",
+    "@codemirror/merge": "^6.13.0",
+    "rollup": "^5.2.1"
   },
   "devDependencies": {
-    "tslib": "^2.6.2"
+    "tslib": "^2.9.1"
   }
 }

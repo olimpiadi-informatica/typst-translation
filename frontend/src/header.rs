@@ -1,7 +1,7 @@
 use leptos::prelude::*;
 use leptos::task::spawn_local_scoped;
 use leptos_router::hooks::use_navigate;
-use leptos_use::ColorMode;
+use leptos_use_color_mode::ColorMode;
 
 use crate::api_wrapper::api_post;
 use crate::user::ExtUserContext;

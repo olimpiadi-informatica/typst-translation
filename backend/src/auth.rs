@@ -51,7 +51,7 @@ pub fn generate_jwt(mut claims: Claims, jwt_signing_key: &str) -> String {
     encode(
         &header,
         &claims,
-        &EncodingKey::from_secret(jwt_signing_key.as_bytes()),
+        &EncodingKey::from_secret(jwt_signing_key.as_bytes()).expect("non-empty jwt_signing_key"),
     )
     .expect("Failed to encode JWT")
 }
@@ -277,7 +277,8 @@ impl OptionalFromRequestParts<AppState> for AuthAny {
         }
 
         let jwt = cookie.value();
-        let decoding_key = DecodingKey::from_secret(state.config.jwt_signing_key.as_bytes());
+        let decoding_key = DecodingKey::from_secret(state.config.jwt_signing_key.as_bytes())
+            .expect("non-empty jwt_signing_key");
         let validation = Validation::new(jsonwebtoken::Algorithm::HS256);
 
         let token_data = match decode::<Claims>(jwt, &decoding_key, &validation) {
@@ -338,7 +339,7 @@ mod tests {
         let token = generate_jwt(claims, secret);
         assert!(!token.is_empty());
 
-        let decoding_key = DecodingKey::from_secret(secret.as_bytes());
+        let decoding_key = DecodingKey::from_secret(secret.as_bytes()).unwrap();
         let validation = Validation::new(jsonwebtoken::Algorithm::HS256);
         let token_data = decode::<Claims>(&token, &decoding_key, &validation).unwrap();
         assert_eq!(token_data.claims.user_id, Some(1));
