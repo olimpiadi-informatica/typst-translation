@@ -7,7 +7,7 @@ use axum::extract::DefaultBodyLimit;
 use axum::routing::{any, get, post};
 use color_eyre::eyre::Result;
 use common::typst_packages::TypstPackagePayload;
-use dashmap::DashMap;
+use dashmap::{DashMap, DashSet};
 use logging::trace_requests;
 use reqwest::Client;
 use sqlx::SqlitePool;
@@ -32,6 +32,7 @@ pub struct AppState {
     config: AppConfig,
     reqwest: Client,
     typst_packages: Arc<DashMap<TypstPackagePayload, axum::body::Bytes>>,
+    gemini_in_flight: Arc<DashSet<i64>>,
 }
 
 fn is_sqlite_busy(err: &sqlx::Error) -> bool {
@@ -81,6 +82,7 @@ impl AppState {
                 .timeout(Duration::from_secs(1200))
                 .build()?,
             typst_packages: Arc::new(DashMap::new()),
+            gemini_in_flight: Arc::new(DashSet::new()),
         })
     }
 
