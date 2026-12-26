@@ -243,6 +243,13 @@ async fn compile_tasks_pdf(
     let mut task_pdfs: Vec<Vec<u8>> = Vec::with_capacity(tasks_to_print.len());
 
     for task in tasks_to_print {
+        let task: Task = if lang_id.is_some() {
+            api_get(&format!("/api/tasks/{}", task.id))
+                .await
+                .map_err(|e| format!("Failed to fetch task {}: {e}", task.name))?
+        } else {
+            task
+        };
         let url = format!("/api/tasks/{}/statement_versions/latest", task.id);
         let statement: StatementVersion = api_get(&url)
             .await

@@ -45,7 +45,7 @@ type RpcQueue = Mutex<
 
 pub struct CompilationManagerInner {
     result: RwSignal<TypstCompilationResult>,
-    result_epoch: RwSignal<Option<usize>>,
+    result_doc_id: RwSignal<Option<u64>>,
     got_manual_request: RwSignal<bool>,
     sender: Sender<()>,
     status: RwSignal<CompilationStatus>,
@@ -65,7 +65,7 @@ impl CompilationManager {
         let (sender, recv) = bounded(1);
         let ret = CompilationManager(Arc::new(CompilationManagerInner {
             result: RwSignal::new(TypstCompilationResult::default()),
-            result_epoch: RwSignal::new(None),
+            result_doc_id: RwSignal::new(None),
             got_manual_request: RwSignal::new(false),
             sender,
             status: RwSignal::new(CompilationStatus::OutOfDate),
@@ -153,13 +153,19 @@ impl CompilationManager {
         x: f32,
         y: f32,
     ) -> Option<(usize, SyncRect)> {
-        let doc_epoch = self.0.result_epoch.try_get_untracked().flatten()?;
+        let doc_id = self.0.result_doc_id.try_get_untracked().flatten()?;
         match self
-            .send_rpc(TypstWorkerRequest::JumpFromClick { file, page, x, y })
+            .send_rpc(TypstWorkerRequest::JumpFromClick {
+                doc_id,
+                file,
+                page,
+                x,
+                y,
+            })
             .await
         {
             Ok(TypstWorkerResponse::JumpToSource(res))
-                if self.0.result_epoch.try_get_untracked().flatten() == Some(doc_epoch) =>
+                if self.0.result_doc_id.try_get_untracked().flatten() == Some(doc_id) =>
             {
                 res
             }
@@ -168,7 +174,7 @@ impl CompilationManager {
     }
 
     pub async fn jump_from_cursor(&self, file: String, byte_offset: usize) -> Option<SyncRect> {
-        self.0.result_epoch.try_get_untracked().flatten()?;
+        self.0.result_doc_id.try_get_untracked().flatten()?;
         let reset_gen = self.0.reset_gen.load(Ordering::Relaxed);
         match self
             .send_rpc(TypstWorkerRequest::JumpFromCursor { file, byte_offset })
@@ -192,7 +198,7 @@ impl CompilationManager {
         self.0.reset_gen.fetch_add(1, Ordering::Relaxed);
         self.fail_pending_rpcs("Compilation reset");
         self.0.epoch.update(|x| *x += 1);
-        self.0.result_epoch.set(None);
+        self.0.result_doc_id.set(None);
         self.0.status.set(CompilationStatus::OutOfDate);
         self.0.result.set(TypstCompilationResult::default());
     }
@@ -229,6 +235,7 @@ impl CompilationManager {
         let mut last_compiled_epoch = 0usize;
         let restart_worker = |typst_worker: &mut ReactorBridge<TypstWorker>| {
             show_error!("Typst compiler worker crashed; restarting...");
+            self.0.result_doc_id.set(None);
             self.fail_pending_rpcs("Typst worker exited unexpectedly");
             *typst_worker = spawn_typst_worker();
         };
@@ -259,6 +266,9 @@ impl CompilationManager {
                 let Some(response) = typst_worker.next().await else {
                     let _ = tx.try_send(Err("Typst worker exited unexpectedly".to_string()));
                     restart_worker(&mut typst_worker);
+                    if !self.0.inputs.lock().unwrap().is_empty() {
+                        self.do_compile(false);
+                    }
                     continue 'outer;
                 };
                 let _ = tx.try_send(Ok(response));
@@ -325,11 +335,11 @@ impl CompilationManager {
         if self.0.epoch.get_untracked() != epoch {
             return;
         }
-        if result.document.is_some() {
-            self.0.result_epoch.set(Some(epoch));
+        if let Some(doc) = &result.document {
+            self.0.result_doc_id.set(Some(doc.doc_id));
             self.0.status.set(CompilationStatus::Ready);
         } else {
-            self.0.result_epoch.set(None);
+            self.0.result_doc_id.set(None);
             self.0.status.set(CompilationStatus::CompilationFailure);
         }
         self.0.result.set(result);

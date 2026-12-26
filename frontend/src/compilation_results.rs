@@ -347,7 +347,11 @@ pub fn CompilationResults(
             set_generating_pdf.set(true);
             let cm = cm.clone();
             spawn_local_scoped(async move {
-                match cm.compile_pdf().await {
+                let res = cm.compile_pdf().await;
+                if generating_pdf.try_get_untracked().is_none() {
+                    return;
+                }
+                match res {
                     Ok(pdf) => {
                         if let Err(e) = download("statement.pdf", &pdf) {
                             show_error!("Failed to download PDF: {e}");

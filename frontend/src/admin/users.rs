@@ -592,7 +592,10 @@ fn UserRow(
             match res {
                 Ok(()) => {
                     crate::session_token::clear_session_token();
-                    user_context.refresh();
+                    user_context.refresh_async().await;
+                    if impersonating.is_disposed() {
+                        return;
+                    }
                     show_success!("Now impersonating this user.");
                 }
                 Err(e) => {

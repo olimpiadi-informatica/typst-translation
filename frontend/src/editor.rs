@@ -289,6 +289,9 @@ pub fn Editor(
     let id = format!("{name}-editor");
     let editor_div_ref = NodeRef::<leptos::html::Div>::new();
     editor_div_ref.on_load(move |el| {
+        if owner.as_ref().is_some_and(|o| o.upgrade().is_none()) || closures.is_disposed() {
+            return;
+        }
         fn wrap_with_owner(
             owner: &Option<WeakOwner>,
             stored: &mut Vec<Closure<dyn Fn()>>,
@@ -331,8 +334,19 @@ pub fn Editor(
                 }
             }));
         }
-        let _ = closures.try_set_value(owned);
-        let _ = cm6.try_set(Some(editor));
+        if closures.try_set_value(owned).is_some() {
+            editor.destroy();
+            return;
+        }
+        let mut editor = Some(editor);
+        let _ = cm6.try_update(|slot| {
+            if let Some(prev) = slot.replace(editor.take().unwrap()) {
+                prev.destroy();
+            }
+        });
+        if let Some(editor) = editor {
+            editor.destroy();
+        }
     });
 
     on_cleanup(move || {

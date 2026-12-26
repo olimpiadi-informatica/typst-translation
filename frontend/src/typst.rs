@@ -49,6 +49,7 @@ pub struct SyncRect {
 
 #[derive(Serialize, Deserialize, Clone)]
 pub struct TypstCompiledDocument {
+    pub doc_id: u64,
     pub svg_pages: Vec<String>,
     pub pdf: Option<Vec<u8>>,
 }
@@ -57,7 +58,8 @@ impl Debug for TypstCompiledDocument {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "document with {} pages, {} byte PDF",
+            "document #{} with {} pages, {} byte PDF",
+            self.doc_id,
             self.svg_pages.len(),
             self.pdf.as_ref().map_or(0, Vec::len)
         )
@@ -95,6 +97,13 @@ fn fetch_bytes_sync(method: &str, url: &str, body: Option<&str>) -> Result<Vec<u
     }
     let res = xhr.response().map_err(|e| format!("{e:?}"))?;
     Ok(js_sys::Uint8Array::new(&res).to_vec())
+}
+
+fn normalize_project_path(mut path: &Path) -> &Path {
+    while let Ok(stripped) = path.strip_prefix("./").or_else(|_| path.strip_prefix("/")) {
+        path = stripped;
+    }
+    path
 }
 
 #[derive(Debug)]
@@ -194,7 +203,7 @@ impl PackagesCache {
                             PackageError::MalformedArchive(Some(EcoString::from(e.to_string())))
                         })?
                         .to_path_buf();
-                    let path = path.strip_prefix("./").unwrap_or(&path).to_owned();
+                    let path = normalize_project_path(&path).to_path_buf();
                     let mut content = vec![];
                     std::io::copy(&mut entry, &mut content).map_err(|e| {
                         PackageError::MalformedArchive(Some(EcoString::from(e.to_string())))
@@ -211,6 +220,14 @@ impl PackagesCache {
 }
 
 #[derive(Debug)]
+struct CachedDocument {
+    doc_id: u64,
+    document: PagedDocument,
+    warnings: EcoVec<TypstCompilationMessage>,
+    sources: HashMap<PathBuf, Source>,
+}
+
+#[derive(Debug)]
 pub struct TypstCompiler {
     library: LazyHash<Library>,
     library_has_gen_toml: Option<bool>,
@@ -219,11 +236,8 @@ pub struct TypstCompiler {
     main: FileId,
     files: Mutex<HashMap<PathBuf, FileSlot>>,
     packages: Mutex<PackagesCache>,
-    last_document: Option<(
-        PagedDocument,
-        EcoVec<TypstCompilationMessage>,
-        HashMap<PathBuf, Source>,
-    )>,
+    next_doc_id: u64,
+    last_document: Option<CachedDocument>,
     doc_dirty: bool,
 }
 
@@ -247,12 +261,17 @@ impl TypstCompiler {
             )),
             files: Mutex::new(HashMap::new()),
             packages: Mutex::new(PackagesCache::default()),
+            next_doc_id: 1,
             last_document: None,
             doc_dirty: true,
         }
     }
 
     fn set_files(&mut self, files: HashMap<PathBuf, Vec<u8>>) {
+        let files: HashMap<PathBuf, Vec<u8>> = files
+            .into_iter()
+            .map(|(path, content)| (normalize_project_path(&path).to_path_buf(), content))
+            .collect();
         let current = self.files.get_mut().unwrap();
         let prev_len = current.len();
         current.retain(|path, _| files.contains_key(path));
@@ -360,7 +379,14 @@ impl TypstCompiler {
                         .iter()
                         .filter_map(|(p, slot)| slot.source.clone().map(|s| (p.clone(), s)))
                         .collect();
-                    self.last_document = Some((doc, messages, sources));
+                    let doc_id = self.next_doc_id;
+                    self.next_doc_id += 1;
+                    self.last_document = Some(CachedDocument {
+                        doc_id,
+                        document: doc,
+                        warnings: messages,
+                        sources,
+                    });
                     self.doc_dirty = false;
                 }
                 Err(err) => {
@@ -374,8 +400,10 @@ impl TypstCompiler {
             }
         }
 
-        let (document, warnings, _) = self.last_document.as_ref().unwrap();
-        let mut messages = warnings.clone();
+        let cached = self.last_document.as_ref().unwrap();
+        let doc_id = cached.doc_id;
+        let document = &cached.document;
+        let mut messages = cached.warnings.clone();
         let mut svg_pages = vec![];
         if generate_svg {
             for page in document.pages() {
@@ -398,27 +426,39 @@ impl TypstCompiler {
             None
         };
         TypstCompilationResult {
-            document: Some(TypstCompiledDocument { svg_pages, pdf }),
+            document: Some(TypstCompiledDocument {
+                doc_id,
+                svg_pages,
+                pdf,
+            }),
             messages,
         }
     }
 
     fn jump_from_click(
         &self,
+        doc_id: u64,
         file: &str,
         page: u16,
         px: f32,
         py: f32,
     ) -> Option<(usize, SyncRect)> {
-        let (doc, _, sources) = self.last_document.as_ref()?;
-        let source = sources.get(Path::new(file.trim_start_matches("./")))?;
-        crate::synctex::jump_from_click(doc, source, page, px, py)
+        let cached = self.last_document.as_ref()?;
+        if cached.doc_id != doc_id {
+            return None;
+        }
+        let source = cached
+            .sources
+            .get(normalize_project_path(Path::new(file)))?;
+        crate::synctex::jump_from_click(&cached.document, source, page, px, py)
     }
 
     fn jump_from_cursor(&self, file: &str, byte_offset: usize) -> Option<SyncRect> {
-        let (doc, _, sources) = self.last_document.as_ref()?;
-        let source = sources.get(Path::new(file.trim_start_matches("./")))?;
-        crate::synctex::jump_from_cursor(doc, source, byte_offset)
+        let cached = self.last_document.as_ref()?;
+        let source = cached
+            .sources
+            .get(normalize_project_path(Path::new(file)))?;
+        crate::synctex::jump_from_cursor(&cached.document, source, byte_offset)
     }
 
     fn with_slot<T>(
@@ -503,6 +543,7 @@ pub enum TypstWorkerRequest {
         generate_pdf: bool,
     },
     JumpFromClick {
+        doc_id: u64,
         file: String,
         page: u16,
         x: f32,
@@ -551,9 +592,15 @@ pub async fn TypstWorker(mut scope: ReactorScope<TypstWorkerRequest, TypstWorker
                 compiler.set_files(files);
                 TypstWorkerResponse::Compiled(compiler.compile(generate_svg, generate_pdf))
             }
-            TypstWorkerRequest::JumpFromClick { file, page, x, y } => {
-                TypstWorkerResponse::JumpToSource(compiler.jump_from_click(&file, page, x, y))
-            }
+            TypstWorkerRequest::JumpFromClick {
+                doc_id,
+                file,
+                page,
+                x,
+                y,
+            } => TypstWorkerResponse::JumpToSource(
+                compiler.jump_from_click(doc_id, &file, page, x, y),
+            ),
             TypstWorkerRequest::JumpFromCursor { file, byte_offset } => {
                 TypstWorkerResponse::JumpToPreview(compiler.jump_from_cursor(&file, byte_offset))
             }
@@ -679,21 +726,27 @@ mod tests {
         let mut compiler = TypstCompiler::new();
         let stmt = "= First Heading\n\nAlpha paragraph.\n\n#pagebreak()\n\nSecond page text.\n";
         compiler.set_files(files_map(&[
-            ("booklet.typ", b"#include \"task/statement.typ\""),
-            ("task/statement.typ", stmt.as_bytes()),
+            ("./booklet.typ", b"#include \"task/statement.typ\""),
+            ("/task/statement.typ", stmt.as_bytes()),
         ]));
         let res = compiler.compile(true, false);
-        assert_eq!(res.document.unwrap().svg_pages.len(), 2);
+        let doc = res.document.unwrap();
+        assert_eq!(doc.svg_pages.len(), 2);
+        let doc_id = doc.doc_id;
 
         let p2_offset = stmt.find("Second page").unwrap();
         let rect = compiler
-            .jump_from_cursor("task/statement.typ", p2_offset + 2)
+            .jump_from_cursor("./task/statement.typ", p2_offset + 2)
             .expect("cursor on page 2 resolves");
         assert_eq!(rect.page, 1);
 
+        let pdf_doc = compiler.compile(false, true).document.unwrap();
+        assert_eq!(pdf_doc.doc_id, doc_id);
+
         let (clicked_offset, clicked_rect) = compiler
             .jump_from_click(
-                "task/statement.typ",
+                doc_id,
+                "/task/statement.typ",
                 rect.page,
                 rect.x + rect.w * 0.5,
                 rect.y + rect.h * 0.5,
@@ -703,6 +756,25 @@ mod tests {
         assert!(
             (p2_offset..=p2_offset + "Second page text.".len()).contains(&clicked_offset),
             "expected offset near {p2_offset}, got {clicked_offset}"
+        );
+
+        compiler.set_files(files_map(&[
+            ("booklet.typ", b"#include \"task/statement.typ\""),
+            ("task/statement.typ", b"= Changed\n\nNew content."),
+        ]));
+        let new_doc = compiler.compile(false, true).document.unwrap();
+        assert_ne!(new_doc.doc_id, doc_id);
+        assert!(
+            compiler
+                .jump_from_click(
+                    doc_id,
+                    "task/statement.typ",
+                    rect.page,
+                    rect.x + rect.w * 0.5,
+                    rect.y + rect.h * 0.5,
+                )
+                .is_none(),
+            "stale doc_id must not resolve against newer document"
         );
     }
 }

@@ -60,18 +60,27 @@ test.describe('Translation Editor, Typst Preview, Gemini, Reset & Compare', () =
     await expect(page.locator('.sync-highlight')).toBeVisible();
     await expect(statementEditor).toBeFocused();
 
-    // Acquire edit lock.
+    // Acquire edit lock: untranslated statement starts unsaved and can be saved verbatim.
     await page.getByRole('button', { name: 'Edit', exact: true }).click();
     await expect(
       page.getByText('You can now edit this translation.'),
     ).toBeVisible();
+    await expect(page.getByText('Not saved yet.', { exact: true })).toBeVisible();
+    await page.getByRole('button', { name: 'Save', exact: true }).click();
     await expect(page.getByText('Saved', { exact: true })).toBeVisible();
 
     // Edit translation text and wait for throttled autosave to finish.
     const cmContent = page.locator('.cm-content').first();
     await cmContent.click();
     await page.keyboard.press('Control+End');
+    const editSaved = page.waitForResponse(
+      (res) =>
+        res.url().endsWith('/api/update_translation') &&
+        res.request().method() === 'POST' &&
+        res.status() === 200,
+    );
     await page.keyboard.type('\nTranslated Italian paragraph.');
+    await editSaved;
     await expect(page.getByText('Saved', { exact: true })).toBeVisible({
       timeout: 15_000,
     });
@@ -210,14 +219,16 @@ test.describe('Translation Editor, Typst Preview, Gemini, Reset & Compare', () =
     await page.goto(editUrl);
     await expect(page.getByText('Read-only', { exact: true })).toBeVisible();
     await page.getByRole('button', { name: 'Edit', exact: true }).click();
-    await expect(page.getByText('Saved', { exact: true })).toBeVisible();
+    await expect(page.getByText('Not saved yet.', { exact: true })).toBeVisible();
 
     const page2 = await context.newPage();
     try {
       await page2.goto(editUrl);
       await expect(page2.getByText('Read-only', { exact: true })).toBeVisible();
       await page2.getByRole('button', { name: 'Edit', exact: true }).click();
-      await expect(page2.getByText('Saved', { exact: true })).toBeVisible();
+      await expect(
+        page2.getByText('Not saved yet.', { exact: true }),
+      ).toBeVisible();
 
       // Tab 2 saves a new version while holding the lock.
       const cm2 = page2.locator('#statement-editor-editor .cm-content');

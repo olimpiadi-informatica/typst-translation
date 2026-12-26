@@ -71,7 +71,10 @@ pub fn SplitEditorLayout(
                 && ev.key().eq_ignore_ascii_case("s")
             {
                 ev.prevent_default();
-                if let Some(owner) = owner.as_ref().and_then(WeakOwner::upgrade) {
+                let emacs_ctrl_s = kb_mode.try_get_untracked() == Some(KeyboardMode::Emacs)
+                    && ev.ctrl_key()
+                    && !ev.meta_key();
+                if !emacs_ctrl_s && let Some(owner) = owner.as_ref().and_then(WeakOwner::upgrade) {
                     owner.with(|| on_save.run(()));
                 }
             }

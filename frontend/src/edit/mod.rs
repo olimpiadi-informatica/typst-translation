@@ -290,7 +290,9 @@ fn EditEditor(data: LoadedStatement) -> impl IntoView {
     let isc_version = data.isc_version;
 
     let contents = RwSignal::new(data.initial_text.clone());
-    let stored = RwSignal::new(Some(data.initial_text));
+    let stored = RwSignal::new(data.initial_hash.as_ref().map(|_| data.initial_text));
+    let local_edits = RwSignal::new(false);
+    let local_edit_seq = RwSignal::new(0u64);
     let last_hash = RwSignal::new(data.initial_hash);
     let mode = RwSignal::new(data.initial_mode);
     let doc_epoch = RwSignal::new(0u64);
@@ -351,8 +353,10 @@ fn EditEditor(data: LoadedStatement) -> impl IntoView {
     let apply_remote = Callback::new({
         let isc_version = isc_version.clone();
         move |(hash, text): (Option<String>, Option<String>)| {
+            let stored_text = text.clone();
             let new_text = text.unwrap_or_else(|| isc_version.clone());
-            let _ = stored.try_set(Some(new_text.clone()));
+            let _ = stored.try_set(stored_text);
+            let _ = local_edits.try_set(false);
             let _ = contents.try_set(new_text);
             let _ = last_hash.try_set(hash);
             let _ = doc_epoch.try_update(|n| *n += 1);
@@ -573,13 +577,16 @@ fn EditEditor(data: LoadedStatement) -> impl IntoView {
         });
     };
 
-    let throttled: Signal<String> = signal_throttled(contents, INTERVAL as f64);
-    Effect::new(move |_| {
-        if mode.get() != EditMode::Editing {
-            return;
+    let throttled_edit: Signal<u64> = signal_throttled(local_edit_seq, INTERVAL as f64);
+    Effect::new(move |prev: Option<u64>| {
+        let cur = throttled_edit.get();
+        if prev.is_some_and(|p| p != cur)
+            && mode.get_untracked() == EditMode::Editing
+            && local_edits.get_untracked()
+        {
+            save_now.run(());
         }
-        throttled.track();
-        save_now.run(());
+        cur
     });
 
     let saved = Memo::new(move |_| {
@@ -593,7 +600,8 @@ fn EditEditor(data: LoadedStatement) -> impl IntoView {
             let has_local_edits = matches!(
                 mode.get_untracked(),
                 EditMode::Editing | EditMode::LockLost | EditMode::Recovering
-            ) && !saved.get_untracked();
+            ) && !saved.get_untracked()
+                && (stored.with_untracked(Option::is_some) || local_edits.get_untracked());
             if has_local_edits {
                 ev.prevent_default();
                 ev.set_return_value("You have unsaved changes.");
@@ -639,14 +647,20 @@ fn EditEditor(data: LoadedStatement) -> impl IntoView {
         if mode.try_get_untracked() != Some(EditMode::Editing) {
             return;
         }
+        let mut changed = false;
         contents.maybe_update(|x| {
             if *x != new_text {
                 *x = new_text;
+                changed = true;
                 true
             } else {
                 false
             }
         });
+        if changed {
+            let _ = local_edits.try_set(true);
+            let _ = local_edit_seq.try_update(|n| *n += 1);
+        }
     });
 
     let on_reset_isc = Callback::new({
@@ -733,10 +747,17 @@ fn EditEditor(data: LoadedStatement) -> impl IntoView {
                                         }
                                             .into_any()
                                     } else {
+                                        let status_label = if stored.with(Option::is_none)
+                                            && !local_edits.get()
+                                        {
+                                            "Not saved yet."
+                                        } else {
+                                            "Unsaved changes."
+                                        };
                                         view! {
                                             <div class="flex items-center gap-1 text-warning">
                                                 <Icon icon=icondata::FiLoader />
-                                                <span class="text-sm font-medium">"Unsaved changes."</span>
+                                                <span class="text-sm font-medium">{status_label}</span>
                                                 <button
                                                     type="button"
                                                     class="btn btn-ghost btn-xs"

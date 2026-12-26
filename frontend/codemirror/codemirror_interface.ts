@@ -4,8 +4,8 @@ import {
   keymap,
 } from "@codemirror/view";
 import {Compartment, Prec, EditorState} from "@codemirror/state";
-import {emacs} from "@replit/codemirror-emacs";
-import {vim} from "@replit/codemirror-vim";
+import {emacs, EmacsHandler} from "@replit/codemirror-emacs";
+import {vim, getCM} from "@replit/codemirror-vim";
 import {indentWithTab} from "@codemirror/commands";
 import {solarizedLight, solarizedDark} from "@uiw/codemirror-theme-solarized";
 import {MergeView} from "@codemirror/merge";
@@ -80,6 +80,17 @@ class TypstParser extends Parser {
 
 const typstLanguageSupport = new LanguageSupport(new Language(typstDataFacet, new TypstParser(), [], "typst"));
 
+const editorInstances = new WeakMap<EditorView, CM6Editor>();
+
+EmacsHandler.bindKey("C-x C-s", {
+  exec(handler: EmacsHandler) {
+    const editor = editorInstances.get(handler.view);
+    if (!editor) return false;
+    editor.saveCallback?.();
+    return true;
+  },
+});
+
 export class CM6Editor {
   keymap: Compartment = new Compartment();
   dark: Compartment = new Compartment();
@@ -105,7 +116,7 @@ export class CM6Editor {
       {
         key: "Mod-s",
         run: () => {
-          if (!this.saveCallback) return false;
+          if (this.currentKeymap === "emacs" || !this.saveCallback) return false;
           this.saveCallback();
           return true;
         },
@@ -120,7 +131,33 @@ export class CM6Editor {
       },
     ]),
   );
+  tabKeyBinding = keymap.of([
+    {
+      ...indentWithTab,
+      run: (view) => {
+        if (this.currentKeymap === "vim" && !getCM(view)?.state?.vim?.insertMode) {
+          return false;
+        }
+        return indentWithTab.run ? indentWithTab.run(view) : false;
+      },
+      shift: (view) => {
+        if (this.currentKeymap === "vim" && !getCM(view)?.state?.vim?.insertMode) {
+          return false;
+        }
+        return indentWithTab.shift ? indentWithTab.shift(view) : false;
+      },
+    },
+  ]);
   view: EditorView;
+
+  private readOnlyExtension(isReadonly: boolean) {
+    return isReadonly
+      ? [
+          EditorState.readOnly.of(true),
+          EditorState.changeFilter.of(() => this.suppressOnchange),
+        ]
+      : EditorState.readOnly.of(false);
+  }
 
   private buildExtensions() {
     const km =
@@ -130,13 +167,13 @@ export class CM6Editor {
           ? emacs()
           : [];
     return [
-      keymap.of([indentWithTab]),
       this.keymap.of(km),
+      this.tabKeyBinding,
       this.execKeyBinding,
       basicSetup,
       typstLanguageSupport,
       this.dark.of(this.currentDark ? solarizedDark : solarizedLight),
-      this.isReadOnly.of(EditorState.readOnly.of(this.currentReadOnly)),
+      this.isReadOnly.of(this.readOnlyExtension(this.currentReadOnly)),
       lintGutter(),
       EditorView.updateListener.of((update) => {
         if (update.docChanged && !this.suppressOnchange) {
@@ -152,6 +189,7 @@ export class CM6Editor {
       extensions: this.buildExtensions(),
       parent: element,
     });
+    editorInstances.set(this.view, this);
   }
 
   setDark(dark: boolean) {
@@ -164,7 +202,7 @@ export class CM6Editor {
   setReadOnly(isReadonly: boolean) {
     this.currentReadOnly = isReadonly;
     this.view.dispatch({
-      effects: this.isReadOnly.reconfigure(EditorState.readOnly.of(isReadonly)),
+      effects: this.isReadOnly.reconfigure(this.readOnlyExtension(isReadonly)),
     });
   }
 
@@ -247,6 +285,7 @@ export class CM6Editor {
   }
 
   destroy() {
+    editorInstances.delete(this.view);
     this.execCallback = null;
     this.saveCallback = null;
     this.syncCallback = null;
