@@ -1,11 +1,12 @@
+use std::collections::{HashMap, HashSet};
+
 use common::admin::{
     AddUserLanguageRequest, AdminUserOverview, AdminUserOverviewResponse, ImpersonateUserRequest,
     ImportUsersRequest, SetAllBudgetsRequest, SetBudgetRequest,
     ToggleUserContestFinalizationRequest, UpdateContestantRequest, UpdatePasswordsJsonlRequest,
 };
-use common::contest::Contest;
 use js_sys::Uint8Array;
-use leptos::either::Either;
+use leptos::either::{Either, EitherOf3};
 use leptos::prelude::*;
 use leptos::task::spawn_local_scoped;
 use leptos::{ev, html};
@@ -19,61 +20,138 @@ use crate::user::ExtUserContext;
 use crate::util::{Card, EmptyRow, Icon, LoadError, LoadingState};
 use crate::{show_error, show_success};
 
+fn parse_budget_nanodollars(s: &str) -> Result<i64, &'static str> {
+    let budget_usd: f64 = s.trim().parse().map_err(|_| "Invalid budget amount.")?;
+    if !budget_usd.is_finite() || !(0.0..=1_000_000.0).contains(&budget_usd) {
+        return Err("Budget must be between 0 and 1,000,000.");
+    }
+    Ok((budget_usd * 1e9).round() as i64)
+}
+
+async fn read_file_utf8(file: web_sys::File) -> Result<String, String> {
+    let js_val = JsFuture::from(file.bytes())
+        .await
+        .map_err(|e| format!("Failed to read file: {e:?}"))?;
+    let bytes: Uint8Array = js_val.unchecked_into();
+    String::from_utf8(bytes.to_vec()).map_err(|e| format!("File is not valid UTF-8: {e}"))
+}
+
 #[component]
 pub fn AdminUsersPage() -> impl IntoView {
     let user_context = expect_context::<ExtUserContext>();
-    let users_resource = LocalResource::new(|| async {
+    let latest_overview = RwSignal::new(None::<AdminUserOverviewResponse>);
+    let users_resource = LocalResource::new(move || async move {
         match api_get::<AdminUserOverviewResponse>("/api/admin/users/overview").await {
             Ok(data) => Some(data),
             Err(e) => {
-                show_error!("Failed to fetch users: {e}");
+                if !latest_overview.is_disposed() {
+                    show_error!("Failed to fetch users: {e}");
+                }
                 None
             }
         }
     });
+    Effect::new(move |_| {
+        if let Some(Some(data)) = users_resource.get() {
+            latest_overview.set(Some(data));
+        }
+    });
 
-    let (jsonl_content, set_jsonl_content) = signal(String::new());
+    let password_input_ref: NodeRef<html::Input> = NodeRef::new();
+    let has_password_file = RwSignal::new(false);
+    let updating_passwords = RwSignal::new(false);
+
     let (all_budgets_val, set_all_budgets_val) = signal("1.00".to_string());
+    let setting_all_budgets = RwSignal::new(false);
+
+    let clear_password_input = move || {
+        let _ = has_password_file.try_set(false);
+        if let Some(input) = password_input_ref.try_get_untracked().flatten() {
+            input.set_value("");
+        }
+    };
 
     let do_update_passwords = move |_| {
-        let jsonl = jsonl_content.get();
-        if jsonl.is_empty() {
+        if updating_passwords.get_untracked() {
             return;
         }
+        let Some(file) = password_input_ref
+            .get_untracked()
+            .and_then(|input| input.files())
+            .and_then(|files| files.get(0))
+        else {
+            show_error!("Please select a JSONL file to upload.");
+            clear_password_input();
+            return;
+        };
+        updating_passwords.set(true);
         spawn_local_scoped(async move {
-            match api_post(
+            let jsonl_res = read_file_utf8(file).await;
+            if updating_passwords.is_disposed() {
+                return;
+            }
+            let jsonl = match jsonl_res {
+                Ok(content) if !content.trim().is_empty() => content,
+                Ok(_) => {
+                    show_error!("Selected JSONL file is empty.");
+                    clear_password_input();
+                    let _ = updating_passwords.try_set(false);
+                    return;
+                }
+                Err(e) => {
+                    show_error!("{e}");
+                    clear_password_input();
+                    let _ = updating_passwords.try_set(false);
+                    return;
+                }
+            };
+            let res = api_post(
                 "/api/admin/users/update_passwords",
                 &UpdatePasswordsJsonlRequest {
                     jsonl_content: jsonl,
                 },
             )
-            .await
-            {
+            .await;
+            if updating_passwords.is_disposed() {
+                return;
+            }
+            match res {
                 Ok(()) => {
                     show_success!("Passwords updated.");
                     users_resource.refetch();
-                    if user_context.is_impersonating_untracked() {
-                        user_context.refresh();
-                    }
-                    set_jsonl_content.set(String::new());
+                    user_context.refresh();
                 }
                 Err(e) => {
                     show_error!("Update failed: {e}");
                 }
             }
+            clear_password_input();
+            let _ = updating_passwords.try_set(false);
         });
     };
 
     let set_all_budgets = move |_| {
-        let budget_usd: f64 = all_budgets_val.get().parse().unwrap_or(0.0);
-        let new_budget = (budget_usd * 1e9) as i64;
+        if setting_all_budgets.get_untracked() {
+            return;
+        }
+        let new_budget = match parse_budget_nanodollars(&all_budgets_val.get_untracked()) {
+            Ok(budget) => budget,
+            Err(msg) => {
+                show_error!("{msg}");
+                return;
+            }
+        };
+        setting_all_budgets.set(true);
         spawn_local_scoped(async move {
-            match api_post(
+            let res = api_post(
                 "/api/admin/users/set_all_budgets",
                 &SetAllBudgetsRequest { new_budget },
             )
-            .await
-            {
+            .await;
+            if setting_all_budgets.is_disposed() {
+                return;
+            }
+            match res {
                 Ok(()) => {
                     show_success!("Updated budget for all users.");
                     users_resource.refetch();
@@ -82,52 +160,89 @@ pub fn AdminUsersPage() -> impl IntoView {
                     show_error!("Failed to set all budgets: {e}");
                 }
             }
+            let _ = setting_all_budgets.try_set(false);
         });
     };
 
     let on_file_change = move |ev: ev::Event| {
-        let target = ev.target().unwrap().dyn_into::<HtmlInputElement>().unwrap();
-        let files = target.files().unwrap();
-        if let Some(file) = files.get(0) {
-            spawn_local_scoped(async move {
-                let bytes: Uint8Array =
-                    JsFuture::from(file.bytes()).await.unwrap().unchecked_into();
-                let content = String::from_utf8(bytes.to_vec()).unwrap();
-                set_jsonl_content.set(content);
-            });
-        }
+        let has_file = ev
+            .target()
+            .and_then(|t| t.dyn_into::<HtmlInputElement>().ok())
+            .and_then(|input| input.files())
+            .is_some_and(|files| files.length() > 0);
+        has_password_file.set(has_file);
     };
 
     let bulk_import_input_ref: NodeRef<html::Input> = NodeRef::new();
     let bulk_import_loading = RwSignal::new(false);
 
     let do_bulk_import = move || {
+        if bulk_import_loading.get_untracked() {
+            return;
+        }
+        let Some(file) = bulk_import_input_ref
+            .get_untracked()
+            .and_then(|input| input.files())
+            .and_then(|files| files.get(0))
+        else {
+            show_error!("Please select a JSONL file to import.");
+            return;
+        };
+        bulk_import_loading.set(true);
         spawn_local_scoped(async move {
-            bulk_import_loading.set(true);
-            let files = bulk_import_input_ref
-                .get_untracked()
-                .and_then(|input| input.files())
-                .expect("No files selected");
-
-            if let Some(file) = files.get(0) {
-                let bytes: Uint8Array =
-                    JsFuture::from(file.bytes()).await.unwrap().unchecked_into();
-                let jsonl_content = String::from_utf8(bytes.to_vec()).unwrap();
-
-                let payload = ImportUsersRequest { jsonl_content };
-                match api_post("/api/admin/users/import", &payload).await {
-                    Ok(()) => {
-                        show_success!("Bulk import successful!");
-                        users_resource.refetch();
-                    }
-                    Err(e) => {
-                        show_error!("Bulk import failed: {e}");
+            let jsonl_res = read_file_utf8(file).await;
+            if bulk_import_loading.is_disposed() {
+                return;
+            }
+            let jsonl_content = match jsonl_res {
+                Ok(content) => content,
+                Err(e) => {
+                    show_error!("{e}");
+                    let _ = bulk_import_loading.try_set(false);
+                    return;
+                }
+            };
+            let payload = ImportUsersRequest { jsonl_content };
+            let res = api_post("/api/admin/users/import", &payload).await;
+            if bulk_import_loading.is_disposed() {
+                return;
+            }
+            match res {
+                Ok(()) => {
+                    show_success!("Bulk import successful!");
+                    users_resource.refetch();
+                    if let Some(input) = bulk_import_input_ref.try_get_untracked().flatten() {
+                        input.set_value("");
                     }
                 }
+                Err(e) => {
+                    show_error!("Bulk import failed: {e}");
+                }
             }
-            bulk_import_loading.set(false);
+            let _ = bulk_import_loading.try_set(false);
         });
     };
+
+    let has_data = Memo::new(move |_| latest_overview.with(Option::is_some));
+    let contest_ids = Memo::new(move |_| {
+        latest_overview.with(|res| {
+            res.as_ref()
+                .map(|r| r.contests.iter().map(|c| c.id).collect::<Vec<_>>())
+                .unwrap_or_default()
+        })
+    });
+    let user_ids = Memo::new(move |_| {
+        latest_overview.with(|res| {
+            res.as_ref()
+                .map(|r| r.users.iter().map(|u| u.user.id).collect::<Vec<_>>())
+                .unwrap_or_default()
+        })
+    });
+
+    let refetch = Callback::new(move |()| {
+        users_resource.refetch();
+    });
+    let impersonating = RwSignal::new(false);
 
     view! {
         <div class="flex flex-col gap-8">
@@ -141,12 +256,16 @@ pub fn AdminUsersPage() -> impl IntoView {
                             <div class="join w-full">
                                 <input
                                     type="file"
+                                    node_ref=password_input_ref
                                     class="file-input file-input-bordered min-w-0 flex-1 join-item"
+                                    disabled=updating_passwords
                                     on:change=on_file_change
                                 />
                                 <button
                                     class="btn btn-primary join-item shrink-0"
-                                    disabled=move || jsonl_content.get().is_empty()
+                                    disabled=move || {
+                                        !has_password_file.get() || updating_passwords.get()
+                                    }
                                     on:click=do_update_passwords
                                 >
                                     "Update"
@@ -182,6 +301,7 @@ pub fn AdminUsersPage() -> impl IntoView {
                                     type="file"
                                     class="file-input file-input-bordered min-w-0 flex-1 join-item"
                                     accept=".jsonl"
+                                    disabled=bulk_import_loading
                                     node_ref=bulk_import_input_ref
                                 />
                                 <button
@@ -223,6 +343,7 @@ pub fn AdminUsersPage() -> impl IntoView {
                                 />
                                 <button
                                     class="btn btn-primary join-item shrink-0"
+                                    disabled=setting_all_budgets
                                     on:click=set_all_budgets
                                 >
                                     "Set"
@@ -252,86 +373,77 @@ pub fn AdminUsersPage() -> impl IntoView {
                 </div>
             }
                 .into_any()>
-                {move || match users_resource.get() {
-                    None => view! { <LoadingState message="Loading users..." /> }.into_any(),
-                    Some(None) => {
-                        view! {
-                            <LoadError
-                                message="Failed to load users."
-                                on_retry=Callback::new(move |_| users_resource.refetch())
-                            />
-                        }
-                            .into_any()
-                    }
-                    Some(Some(_)) => {
-                        view! {
-                            <div class="overflow-x-auto">
-                                <table class="table w-full">
-                                    <thead>
-                                        <tr>
-                                            <th class="w-16"></th>
-                                            <th>"ID"</th>
-                                            <th>"Username"</th>
-                                            <th>"Password"</th>
-                                            <th>"Budget"</th>
-                                            <th>"Languages"</th>
-                                            <For
-                                                each=move || {
-                                                    users_resource
-                                                        .get()
-                                                        .flatten()
-                                                        .map(|r| r.contests)
-                                                        .unwrap_or_default()
-                                                }
-                                                key=|contest| contest.id
-                                                let(contest)
-                                            >
-                                                <th class="min-w-32 text-center">{contest.name}</th>
+                {move || {
+                    if has_data.get() {
+                        EitherOf3::A(
+                            view! {
+                                <div class="overflow-x-auto">
+                                    <table class="table w-full">
+                                        <thead>
+                                            <tr>
+                                                <th class="w-16"></th>
+                                                <th>"ID"</th>
+                                                <th>"Username"</th>
+                                                <th>"Password"</th>
+                                                <th>"Budget"</th>
+                                                <th>"Languages"</th>
+                                                <For
+                                                    each=move || contest_ids.get()
+                                                    key=|id| *id
+                                                    let:contest_id
+                                                >
+                                                    <th class="min-w-32 text-center">
+                                                        {move || {
+                                                            latest_overview
+                                                                .with(|res| {
+                                                                    res.as_ref()
+                                                                        .and_then(|r| {
+                                                                            r.contests
+                                                                                .iter()
+                                                                                .find(|c| c.id == contest_id)
+                                                                                .map(|c| c.name.clone())
+                                                                        })
+                                                                        .unwrap_or_default()
+                                                                })
+                                                        }}
+                                                    </th>
+                                                </For>
+                                                <th class="w-28">"Actions"</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody>
+                                            <For each=move || user_ids.get() key=|id| *id let:user_id>
+                                                <UserRow
+                                                    user_id
+                                                    latest_overview
+                                                    contest_ids
+                                                    impersonating
+                                                    refetch
+                                                />
                                             </For>
-                                            <th class="w-28">"Actions"</th>
-                                        </tr>
-                                    </thead>
-                                    <tbody>
-                                        <For
-                                            each=move || {
-                                                users_resource
-                                                    .get()
-                                                    .flatten()
-                                                    .map(|r| r.users)
-                                                    .unwrap_or_default()
-                                            }
-                                            key=|u| u.user.id
-                                            let(overview)
-                                        >
-                                            <UserRow
-                                                user_id=overview.user.id
-                                                users_resource
-                                                contests=move || {
-                                                    users_resource
-                                                        .get()
-                                                        .flatten()
-                                                        .map(|r| r.contests)
-                                                        .unwrap_or_default()
-                                                }
-                                                refetch=move || {
-                                                    users_resource.refetch();
-                                                }
+                                            <EmptyRow
+                                                when=move || user_ids.with(Vec::is_empty)
+                                                message="No users found."
                                             />
-                                        </For>
-                                        <EmptyRow
-                                            when=move || {
-                                                users_resource
-                                                    .get()
-                                                    .flatten()
-                                                    .is_none_or(|r| r.users.is_empty())
-                                            }
-                                            message="No users found."
-                                        />
-                                    </tbody>
-                                </table>
-                            </div>
-                        }
-                            .into_any()
+                                        </tbody>
+                                    </table>
+                                </div>
+                            },
+                        )
+                    } else if matches!(users_resource.get(), Some(None)) {
+                        EitherOf3::B(
+                            view! {
+                                <LoadError
+                                    message="Failed to load users."
+                                    on_retry=Callback::new(move |_| {
+                                        users_resource.set(None);
+                                        users_resource.refetch();
+                                    })
+                                />
+                            },
+                        )
+                    } else {
+                        EitherOf3::C(view! { <LoadingState message="Loading users..." /> })
                     }
                 }}
             </Card>
@@ -342,101 +454,144 @@ pub fn AdminUsersPage() -> impl IntoView {
 #[component]
 fn UserRow(
     user_id: i64,
-    users_resource: LocalResource<Option<AdminUserOverviewResponse>>,
-    contests: impl Fn() -> Vec<Contest> + Copy + Send + 'static,
-    refetch: impl Fn() + Copy + Send + 'static,
+    latest_overview: RwSignal<Option<AdminUserOverviewResponse>>,
+    contest_ids: Memo<Vec<i64>>,
+    impersonating: RwSignal<bool>,
+    refetch: Callback<()>,
 ) -> impl IntoView {
     let user_context = expect_context::<ExtUserContext>();
     let overview = Memo::new(move |_| {
-        users_resource
-            .get()
-            .flatten()
-            .and_then(|r| r.users.into_iter().find(|u| u.user.id == user_id))
-            .unwrap_or_default()
+        latest_overview.with(|res| {
+            res.as_ref()
+                .and_then(|r| r.users.iter().find(|u| u.user.id == user_id))
+                .cloned()
+                .unwrap_or_default()
+        })
     });
+    let server_budget = Memo::new(move |_| overview.with(|o| o.user.automatic_translation_budget));
+
     let (new_lang_code, set_new_lang_code) = signal(String::new());
     let (new_budget_val, set_new_budget_val) = signal(format!(
         "{:.2}",
-        (overview.get_untracked().user.automatic_translation_budget as f64) / 1e9
+        (server_budget.get_untracked() as f64) / 1e9
     ));
-    Effect::new(move |_| {
-        let budget = overview.get().user.automatic_translation_budget as f64;
-        set_new_budget_val.set(format!("{:.2}", budget / 1e9));
+    Effect::new(move |prev: Option<i64>| {
+        let budget = server_budget.get();
+        if prev.is_some_and(|p| p != budget) {
+            set_new_budget_val.set(format!("{:.2}", (budget as f64) / 1e9));
+        }
+        budget
     });
+
     let (expanded, set_expanded) = signal(false);
-    let contest_status_loading = RwSignal::new(None::<i64>);
+    let setting_budget = RwSignal::new(false);
+    let adding_language = RwSignal::new(false);
+    let contest_status_loading = RwSignal::new(HashSet::<i64>::new());
 
     let set_budget = move |_| {
-        let budget_usd: f64 = new_budget_val.get().parse().unwrap_or(0.0);
-        let new_budget = (budget_usd * 1e9) as i64;
+        if setting_budget.get_untracked() {
+            return;
+        }
+        let new_budget = match parse_budget_nanodollars(&new_budget_val.get_untracked()) {
+            Ok(budget) => budget,
+            Err(msg) => {
+                show_error!("{msg}");
+                return;
+            }
+        };
+        setting_budget.set(true);
         spawn_local_scoped(async move {
-            match api_post(
+            let res = api_post(
                 "/api/admin/users/set_budget",
                 &SetBudgetRequest {
                     user_id,
                     new_budget,
                 },
             )
-            .await
-            {
+            .await;
+            if setting_budget.is_disposed() {
+                return;
+            }
+            match res {
                 Ok(()) => {
                     show_success!("Budget updated.");
-                    refetch();
+                    set_new_budget_val.set(format!("{:.2}", (new_budget as f64) / 1e9));
+                    refetch.run(());
                 }
                 Err(e) => {
                     show_error!("Failed to set budget: {e}");
                 }
             }
+            let _ = setting_budget.try_set(false);
         });
     };
 
     let add_language = move |_| {
-        let code = new_lang_code.get();
+        if adding_language.get_untracked() {
+            return;
+        }
+        let code = new_lang_code.get_untracked().trim().to_string();
         if code.is_empty() {
             return;
         }
+        adding_language.set(true);
         spawn_local_scoped(async move {
-            match api_post(
+            let res = api_post(
                 "/api/admin/users/add_language",
                 &AddUserLanguageRequest {
                     user_id,
                     language_code: code,
                 },
             )
-            .await
-            {
+            .await;
+            if adding_language.is_disposed() {
+                return;
+            }
+            match res {
                 Ok(()) => {
                     show_success!("Language added.");
-                    refetch();
                     set_new_lang_code.set(String::new());
+                    refetch.run(());
                 }
                 Err(e) => {
                     show_error!("Add language failed: {e}");
                 }
             }
+            let _ = adding_language.try_set(false);
         });
     };
 
-    let budget_dollars = move || (overview.get().user.automatic_translation_budget as f64) / 1e9;
-    let used_dollars = move || (overview.get().user.tokens_used as f64) / 1e9;
-    let contest_statuses = Signal::derive(move || {
-        overview
-            .get()
-            .contest_statuses
-            .into_iter()
-            .map(|status| (status.contest_id, status))
-            .collect::<std::collections::HashMap<_, _>>()
+    let budget_dollars = move || (server_budget.get() as f64) / 1e9;
+    let used_dollars = move || (overview.with(|o| o.user.tokens_used) as f64) / 1e9;
+    let contest_statuses = Memo::new(move |_| {
+        overview.with(|o| {
+            o.contest_statuses
+                .iter()
+                .map(|status| (status.contest_id, status.finalized_translations))
+                .collect::<HashMap<i64, bool>>()
+        })
+    });
+    let contestant_ids = Memo::new(move |_| {
+        overview.with(|o| o.contestants.iter().map(|c| c.id).collect::<Vec<_>>())
     });
 
     let impersonate_user = move |_| {
+        if impersonating.get_untracked() {
+            return;
+        }
+        impersonating.set(true);
         spawn_local_scoped(async move {
-            match api_post(
+            let res = api_post(
                 "/api/admin/users/impersonate",
                 &ImpersonateUserRequest { user_id },
             )
-            .await
-            {
+            .await;
+            if impersonating.is_disposed() {
+                return;
+            }
+            match res {
                 Ok(()) => {
+                    crate::session_token::clear_session_token();
                     user_context.refresh();
                     show_success!("Now impersonating this user.");
                 }
@@ -444,13 +599,19 @@ fn UserRow(
                     show_error!("Failed to impersonate user: {e}");
                 }
             }
+            let _ = impersonating.try_set(false);
         });
     };
 
     let toggle_finalized = move |contest_id: i64, finalized: bool| {
-        contest_status_loading.set(Some(contest_id));
+        if contest_status_loading.with_untracked(|s| s.contains(&contest_id)) {
+            return;
+        }
+        contest_status_loading.update(|s| {
+            s.insert(contest_id);
+        });
         spawn_local_scoped(async move {
-            match api_post(
+            let res = api_post(
                 "/api/admin/users/toggle_contest_finalization",
                 &ToggleUserContestFinalizationRequest {
                     user_id,
@@ -458,17 +619,22 @@ fn UserRow(
                     finalized,
                 },
             )
-            .await
-            {
+            .await;
+            if contest_status_loading.is_disposed() {
+                return;
+            }
+            match res {
                 Ok(()) => {
                     show_success!("Contest status updated.");
-                    refetch();
+                    refetch.run(());
                 }
                 Err(e) => {
                     show_error!("Failed to update contest status: {e}");
                 }
             }
-            contest_status_loading.set(None);
+            let _ = contest_status_loading.try_update(|s| {
+                s.remove(&contest_id);
+            });
         });
     };
 
@@ -492,8 +658,8 @@ fn UserRow(
                 </button>
             </td>
             <td>{user_id}</td>
-            <td class="font-mono text-xs">{move || overview.get().user.username}</td>
-            <td class="font-mono text-xs">{move || overview.get().user.password}</td>
+            <td class="font-mono text-xs">{move || overview.with(|o| o.user.username.clone())}</td>
+            <td class="font-mono text-xs">{move || overview.with(|o| o.user.password.clone())}</td>
             <td>
                 <div class="flex flex-col gap-1">
                     <div class="text-[10px] flex justify-between">
@@ -509,7 +675,11 @@ fn UserRow(
                             on:input=move |ev| set_new_budget_val.set(event_target_value(&ev))
                             prop:value=new_budget_val
                         />
-                        <button class="btn btn-primary btn-sm join-item" on:click=set_budget>
+                        <button
+                            class="btn btn-primary btn-sm join-item"
+                            disabled=setting_budget
+                            on:click=set_budget
+                        >
                             "Set"
                         </button>
                     </div>
@@ -517,7 +687,11 @@ fn UserRow(
             </td>
             <td>
                 <div class="flex flex-wrap gap-1 max-w-xs">
-                    <For each=move || overview.get().languages key=|l| l.id let(l)>
+                    <For
+                        each=move || overview.with(|o| o.languages.clone())
+                        key=|l| (l.id, l.code.clone())
+                        let(l)
+                    >
                         <div class="badge badge-outline badge-sm">{l.code}</div>
                     </For>
                 </div>
@@ -533,29 +707,26 @@ fn UserRow(
                         class="btn btn-sm btn-ghost"
                         aria-label="Add language"
                         title="Add language"
+                        disabled=adding_language
                         on:click=add_language
                     >
                         <Icon icon=icondata::AiPlusOutlined />
                     </button>
                 </div>
             </td>
-            <For each=move || contests() key=|contest| contest.id let(contest)>
+            <For each=move || contest_ids.get() key=|id| *id let:contest_id>
                 {
-                    let status = Signal::derive(move || {
-                        contest_statuses
-                            .get()
-                            .get(&contest.id)
-                            .map(|status| status.finalized_translations)
+                    let is_finalized = Signal::derive(move || {
+                        contest_statuses.with(|m| m.get(&contest_id).copied().unwrap_or(false))
                     });
                     let is_loading = Signal::derive(move || {
-                        contest_status_loading.get() == Some(contest.id)
+                        contest_status_loading.with(|s| s.contains(&contest_id))
                     });
-                    let contest_id = contest.id;
                     view! {
                         <td class="text-center">
                             <button
                                 class=move || {
-                                    if status.get().unwrap_or(false) {
+                                    if is_finalized.get() {
                                         "btn btn-warning btn-xs"
                                     } else {
                                         "btn btn-success btn-xs"
@@ -563,14 +734,13 @@ fn UserRow(
                                 }
                                 disabled=is_loading
                                 on:click=move |_| {
-                                    let finalized = !status.get().unwrap_or(false);
-                                    toggle_finalized(contest_id, finalized);
+                                    toggle_finalized(contest_id, !is_finalized.get_untracked());
                                 }
                             >
                                 {move || {
                                     if is_loading.get() {
                                         "Updating..."
-                                    } else if status.get().unwrap_or(false) {
+                                    } else if is_finalized.get() {
                                         "Unfinalize"
                                     } else {
                                         "Finalize"
@@ -582,7 +752,11 @@ fn UserRow(
                 }
             </For>
             <td>
-                <button class="btn btn-secondary btn-sm w-full" on:click=impersonate_user>
+                <button
+                    class="btn btn-secondary btn-sm w-full"
+                    disabled=impersonating
+                    on:click=impersonate_user
+                >
                     "Impersonate"
                 </button>
             </td>
@@ -609,14 +783,14 @@ fn UserRow(
                                             </thead>
                                             <tbody>
                                                 <For
-                                                    each=move || overview.get().contestants
-                                                    key=|c| c.id
-                                                    let(c)
+                                                    each=move || contestant_ids.get()
+                                                    key=|id| *id
+                                                    let:contestant_id
                                                 >
-                                                    <ContestantRow contestant_id=c.id overview refetch />
+                                                    <ContestantRow contestant_id overview refetch />
                                                 </For>
                                                 <EmptyRow
-                                                    when=move || overview.get().contestants.is_empty()
+                                                    when=move || contestant_ids.with(Vec::is_empty)
                                                     message="No contestants found for this user."
                                                     colspan="4"
                                                 />
@@ -639,49 +813,62 @@ fn UserRow(
 fn ContestantRow(
     contestant_id: i64,
     overview: Memo<AdminUserOverview>,
-    refetch: impl Fn() + Copy + Send + 'static,
+    refetch: Callback<()>,
 ) -> impl IntoView {
-    let contestant = Memo::new(move |_| {
-        overview
-            .get()
-            .contestants
-            .into_iter()
-            .find(|c| c.id == contestant_id)
+    let contestant_fields = Memo::new(move |_| {
+        overview.with(|o| {
+            o.contestants
+                .iter()
+                .find(|c| c.id == contestant_id)
+                .map(|c| (c.code.clone(), c.name.clone(), c.online_bit))
+        })
     });
-    let initial = contestant.get_untracked();
-    let (code, set_code) = signal(initial.as_ref().map(|c| c.code.clone()).unwrap_or_default());
-    let (name, set_name) = signal(initial.as_ref().map(|c| c.name.clone()).unwrap_or_default());
-    let (online, set_online) = signal(initial.as_ref().is_some_and(|c| c.online_bit));
+    let (init_code, init_name, init_online) = contestant_fields.get_untracked().unwrap_or_default();
+    let (code, set_code) = signal(init_code);
+    let (name, set_name) = signal(init_name);
+    let (online, set_online) = signal(init_online);
 
-    Effect::new(move |_| {
-        if let Some(c) = contestant.get() {
-            set_code.set(c.code);
-            set_name.set(c.name);
-            set_online.set(c.online_bit);
+    Effect::new(move |prev: Option<Option<(String, String, bool)>>| {
+        let cur = contestant_fields.get();
+        if prev.is_some()
+            && prev.as_ref() != Some(&cur)
+            && let Some((c, n, o)) = &cur
+        {
+            set_code.set(c.clone());
+            set_name.set(n.clone());
+            set_online.set(*o);
         }
+        cur
     });
 
     let (loading, set_loading) = signal(false);
 
     let do_update = move |_| {
+        if loading.get_untracked() {
+            return;
+        }
         let payload = UpdateContestantRequest {
             id: contestant_id,
-            code: code.get(),
-            name: name.get(),
-            online_bit: online.get(),
+            code: code.get_untracked(),
+            name: name.get_untracked(),
+            online_bit: online.get_untracked(),
         };
         set_loading.set(true);
         spawn_local_scoped(async move {
-            match api_post("/api/admin/contestant/update", &payload).await {
+            let res = api_post("/api/admin/contestant/update", &payload).await;
+            if loading.is_disposed() {
+                return;
+            }
+            match res {
                 Ok(()) => {
                     show_success!("Contestant updated.");
-                    refetch();
+                    refetch.run(());
                 }
                 Err(e) => {
                     show_error!("Failed to update contestant: {e}");
                 }
             }
-            set_loading.set(false);
+            let _ = set_loading.try_set(false);
         });
     };
 
@@ -708,7 +895,7 @@ fn ContestantRow(
                     <input
                         type="checkbox"
                         class="checkbox checkbox-primary checkbox-sm"
-                        checked=online
+                        prop:checked=online
                         on:change=move |ev| set_online.set(event_target_checked(&ev))
                     />
                     <span class="label-text-alt opacity-70">"Online"</span>
@@ -720,5 +907,27 @@ fn ContestantRow(
                 </button>
             </td>
         </tr>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_budget_nanodollars;
+
+    #[test]
+    fn parse_budget_nanodollars_validates_bounds_and_rounds() {
+        assert_eq!(parse_budget_nanodollars("0"), Ok(0));
+        assert_eq!(parse_budget_nanodollars(" 12.50 "), Ok(12_500_000_000));
+        assert_eq!(parse_budget_nanodollars("7.25"), Ok(7_250_000_000));
+        assert_eq!(
+            parse_budget_nanodollars("1000000"),
+            Ok(1_000_000_000_000_000)
+        );
+        assert!(parse_budget_nanodollars("").is_err());
+        assert!(parse_budget_nanodollars("abc").is_err());
+        assert!(parse_budget_nanodollars("-1").is_err());
+        assert!(parse_budget_nanodollars("1000000.01").is_err());
+        assert!(parse_budget_nanodollars("NaN").is_err());
+        assert!(parse_budget_nanodollars("inf").is_err());
     }
 }

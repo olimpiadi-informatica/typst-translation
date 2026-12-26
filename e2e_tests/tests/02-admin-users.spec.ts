@@ -5,7 +5,9 @@ test.describe('Admin Users page', () => {
   test('bulk import users, update budgets, add language, edit contestant, and toggle finalization', async ({
     page,
     api,
+    allowConsoleError,
   }) => {
+    allowConsoleError('Invalid budget amount.');
     await seedBasicContest(api);
     await api.createContest('Day 2');
 
@@ -35,8 +37,11 @@ test.describe('Admin Users page', () => {
     await expect(carolRow()).toBeVisible();
     await expect(carolRow().locator('.badge', { hasText: 'DE' })).toBeVisible();
 
-    // 2. Set individual budget for carol.
+    // 2. Reject invalid budget without overwriting, then set individual budget for carol.
     const budgetInput = carolRow().locator('td').nth(4).locator('input');
+    await budgetInput.fill('abc');
+    await carolRow().locator('td').nth(4).getByRole('button', { name: 'Set' }).click();
+    await expect(page.getByText('Invalid budget amount.')).toBeVisible();
     await budgetInput.fill('12.50');
     await carolRow().locator('td').nth(4).getByRole('button', { name: 'Set' }).click();
     await expect(page.getByText('Budget updated.')).toBeVisible();
@@ -48,7 +53,7 @@ test.describe('Admin Users page', () => {
     });
     await allBudgetsCard.locator('input[type="text"]').fill('7.25');
     await allBudgetsCard.getByRole('button', { name: 'Set' }).click();
-    await expect(page.getByText(/budget updated/i)).toBeVisible();
+    await expect(page.getByText('Updated budget for all users.')).toBeVisible();
     await expect(carolRow().getByText('Rem: $7.25')).toBeVisible();
     await expect(
       page.locator('tbody tr', { hasText: 'alice' }).first().getByText('Rem: $7.25'),
@@ -77,8 +82,19 @@ test.describe('Admin Users page', () => {
     await codeInput.fill('DEU-9');
     await nameInput.fill('Carol Renamed');
     await onlineCheckbox.uncheck();
+    const overviewAfterSave = page.waitForResponse(
+      (res) =>
+        res.url().endsWith('/api/admin/users/overview') &&
+        res.status() === 200,
+    );
     await innerRow.getByRole('button', { name: 'Save' }).click();
     await expect(page.getByText('Contestant updated.')).toBeVisible();
+    await overviewAfterSave;
+    // Saving a contestant edit keeps the expanded row mounted across refetch.
+    await expect(page.getByText('Contestants Management')).toBeVisible();
+    await expect(codeInput).toHaveValue('DEU-9');
+    await expect(nameInput).toHaveValue('Carol Renamed');
+    await expect(onlineCheckbox).not.toBeChecked();
 
     // Reload and verify contestant edits persisted.
     await page.reload();
