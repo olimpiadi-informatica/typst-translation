@@ -194,4 +194,95 @@ test.describe('Translation Editor, Typst Preview, Gemini, Reset & Compare', () =
       'Updated ISC paragraph in v2.',
     );
   });
+
+  test('lock-loss banner supports discarding remote conflicts and taking lock & saving', async ({
+    page,
+    context,
+    api,
+    allowConsoleError,
+  }) => {
+    allowConsoleError(/409/);
+    allowConsoleError('Edit lock was taken by another tab.');
+    const seed = await seedBasicContest(api);
+    await loginAsUser(page, seed.alice.username, seed.alice.password);
+
+    const editUrl = `/task/${seed.taskId}/lang/${seed.alice.langId}`;
+    await page.goto(editUrl);
+    await expect(page.getByText('Read-only', { exact: true })).toBeVisible();
+    await page.getByRole('button', { name: 'Edit', exact: true }).click();
+    await expect(page.getByText('Saved', { exact: true })).toBeVisible();
+
+    const page2 = await context.newPage();
+    try {
+      await page2.goto(editUrl);
+      await expect(page2.getByText('Read-only', { exact: true })).toBeVisible();
+      await page2.getByRole('button', { name: 'Edit', exact: true }).click();
+      await expect(page2.getByText('Saved', { exact: true })).toBeVisible();
+
+      // Tab 2 saves a new version while holding the lock.
+      const cm2 = page2.locator('#statement-editor-editor .cm-content');
+      await cm2.click();
+      await page2.keyboard.press('Control+End');
+      const saveResponse = page2.waitForResponse(
+        (res) =>
+          res.url().endsWith('/api/update_translation') &&
+          res.request().method() === 'POST' &&
+          res.status() === 200,
+      );
+      await page2.keyboard.insertText(' TAB_TWO_SAVED');
+      await expect(cm2).toContainText('TAB_TWO_SAVED');
+      await saveResponse;
+      await expect(page2.getByText('Saved', { exact: true })).toBeVisible({
+        timeout: 15_000,
+      });
+
+      // Tab 1 edits atomically and hits 409 EditLockLost, preserving local edits.
+      const cm1 = page.locator('#statement-editor-editor .cm-content');
+      await cm1.click();
+      await page.keyboard.press('Control+End');
+      await page.keyboard.insertText(' TAB_ONE_DRAFT');
+
+      const lockLostBanner = page.getByText(
+        'Edit lock was taken by another tab. Your unsaved edits are still in the editor below.',
+      );
+      await expect(lockLostBanner).toBeVisible({ timeout: 15_000 });
+      await expect(cm1).toContainText('TAB_ONE_DRAFT');
+
+      // Recovery path 1: Discard & reload latest.
+      await page
+        .getByRole('button', { name: 'Discard & reload latest' })
+        .click();
+      await expect(lockLostBanner).toHaveCount(0);
+      await expect(page.getByText('Read-only', { exact: true })).toBeVisible();
+      await expect(cm1).toContainText('TAB_TWO_SAVED');
+      await expect(cm1).not.toContainText('TAB_ONE_DRAFT');
+
+      // Recovery path 2: Re-acquire lock in Tab 1, lose it to Tab 2 again, then Take lock & save.
+      await page.getByRole('button', { name: 'Edit', exact: true }).click();
+      await expect(page.getByText('Saved', { exact: true })).toBeVisible();
+
+      await page2.reload();
+      await expect(page2.getByText('Read-only', { exact: true })).toBeVisible();
+      await page2.getByRole('button', { name: 'Edit', exact: true }).click();
+      await expect(page2.getByText('Saved', { exact: true })).toBeVisible();
+
+      await cm1.click();
+      await page.keyboard.press('Control+End');
+      await page.keyboard.insertText(' TAB_ONE_WINS');
+      await expect(lockLostBanner).toBeVisible({ timeout: 15_000 });
+
+      await page.getByRole('button', { name: 'Take lock & save' }).click();
+      await expect(lockLostBanner).toHaveCount(0);
+      await expect(page.getByText('Re-acquired edit lock.')).toBeVisible();
+      await expect(page.getByText('Saved', { exact: true })).toBeVisible({
+        timeout: 15_000,
+      });
+
+      await page.reload();
+      await expect(page.getByText('Saved', { exact: true })).toBeVisible();
+      await expect(cm1).toContainText('TAB_ONE_WINS');
+    } finally {
+      await page2.close();
+    }
+  });
 });

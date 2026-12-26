@@ -4,14 +4,11 @@ use leptos::prelude::*;
 use crate::util::Icon;
 
 #[component]
-pub fn ResetIsc(
-    #[prop(into)] text: SignalSetter<String>,
-    #[prop(into)] isc_version: Signal<String>,
-) -> impl IntoView {
+pub fn ResetIsc(on_reset: Callback<()>) -> impl IntoView {
     let dialog_ref = NodeRef::<leptos::html::Dialog>::new();
 
     let do_reset = move |_| {
-        text.set(isc_version.get_untracked());
+        on_reset.run(());
         if let Some(dialog) = dialog_ref.get() {
             dialog.close();
         }
