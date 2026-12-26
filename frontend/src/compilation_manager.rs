@@ -1,6 +1,6 @@
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -15,7 +15,8 @@ use tracing::info;
 use web_time::Instant;
 
 use crate::typst::{
-    TypstCompilationMessage, TypstCompilationResult, TypstWorkerRequest, TypstWorkerResponse,
+    SyncRect, TypstCompilationMessage, TypstCompilationResult, TypstWorkerRequest,
+    TypstWorkerResponse,
 };
 use crate::{TypstWorker, show_error};
 
@@ -44,10 +45,12 @@ type RpcQueue = Mutex<
 
 pub struct CompilationManagerInner {
     result: RwSignal<TypstCompilationResult>,
+    result_epoch: RwSignal<Option<usize>>,
     got_manual_request: RwSignal<bool>,
     sender: Sender<()>,
     status: RwSignal<CompilationStatus>,
     epoch: RwSignal<usize>,
+    reset_gen: AtomicUsize,
     wait_until: RwSignal<Instant>,
     inputs: Mutex<HashMap<PathBuf, Signal<Vec<u8>>>>,
     load_cjk_fonts: AtomicBool,
@@ -62,10 +65,12 @@ impl CompilationManager {
         let (sender, recv) = bounded(1);
         let ret = CompilationManager(Arc::new(CompilationManagerInner {
             result: RwSignal::new(TypstCompilationResult::default()),
+            result_epoch: RwSignal::new(None),
             got_manual_request: RwSignal::new(false),
             sender,
             status: RwSignal::new(CompilationStatus::OutOfDate),
             epoch: RwSignal::new(0),
+            reset_gen: AtomicUsize::new(0),
             wait_until: RwSignal::new(Instant::now()),
             inputs: Mutex::new(HashMap::new()),
             load_cjk_fonts: AtomicBool::new(false),
@@ -123,17 +128,58 @@ impl CompilationManager {
                 generate_pdf: true,
             })
             .await?;
-        let TypstWorkerResponse::Compiled(result) = response;
-        if let Some(pdf) = result.document.and_then(|d| d.pdf) {
-            Ok(pdf)
-        } else {
-            let reason = result
-                .messages
-                .iter()
-                .find(|m| m.is_fatal)
-                .map(|m| m.message.to_string())
-                .unwrap_or_else(|| "no PDF output".to_string());
-            Err(reason)
+        match response {
+            TypstWorkerResponse::Compiled(result) => {
+                if let Some(pdf) = result.document.and_then(|d| d.pdf) {
+                    Ok(pdf)
+                } else {
+                    let reason = result
+                        .messages
+                        .iter()
+                        .find(|m| m.is_fatal)
+                        .map(|m| m.message.to_string())
+                        .unwrap_or_else(|| "no PDF output".to_string());
+                    Err(reason)
+                }
+            }
+            _ => Err("Unexpected worker response".to_string()),
+        }
+    }
+
+    pub async fn jump_from_click(
+        &self,
+        file: String,
+        page: u16,
+        x: f32,
+        y: f32,
+    ) -> Option<(usize, SyncRect)> {
+        let doc_epoch = self.0.result_epoch.try_get_untracked().flatten()?;
+        match self
+            .send_rpc(TypstWorkerRequest::JumpFromClick { file, page, x, y })
+            .await
+        {
+            Ok(TypstWorkerResponse::JumpToSource(res))
+                if self.0.result_epoch.try_get_untracked().flatten() == Some(doc_epoch) =>
+            {
+                res
+            }
+            _ => None,
+        }
+    }
+
+    pub async fn jump_from_cursor(&self, file: String, byte_offset: usize) -> Option<SyncRect> {
+        self.0.result_epoch.try_get_untracked().flatten()?;
+        let reset_gen = self.0.reset_gen.load(Ordering::Relaxed);
+        match self
+            .send_rpc(TypstWorkerRequest::JumpFromCursor { file, byte_offset })
+            .await
+        {
+            Ok(TypstWorkerResponse::JumpToPreview(res))
+                if self.0.reset_gen.load(Ordering::Relaxed) == reset_gen =>
+            {
+                res
+            }
+            _ => None,
         }
     }
 
@@ -143,8 +189,10 @@ impl CompilationManager {
 
     pub fn reset(&self) {
         self.0.inputs.lock().unwrap().clear();
+        self.0.reset_gen.fetch_add(1, Ordering::Relaxed);
         self.fail_pending_rpcs("Compilation reset");
         self.0.epoch.update(|x| *x += 1);
+        self.0.result_epoch.set(None);
         self.0.status.set(CompilationStatus::OutOfDate);
         self.0.result.set(TypstCompilationResult::default());
     }
@@ -193,9 +241,19 @@ impl CompilationManager {
             } else {
                 let _ = compilation_requested.try_recv();
             }
+            let mut flush_for_cursor_jump = false;
             while let Some((req, tx)) = {
                 let mut queue = self.0.rpc_queue.lock().unwrap();
-                queue.pop_front()
+                if matches!(
+                    queue.front(),
+                    Some((TypstWorkerRequest::JumpFromCursor { .. }, _))
+                ) && self.0.epoch.get_untracked() != last_compiled_epoch
+                {
+                    flush_for_cursor_jump = true;
+                    None
+                } else {
+                    queue.pop_front()
+                }
             } {
                 typst_worker.send_input(req);
                 let Some(response) = typst_worker.next().await else {
@@ -208,7 +266,8 @@ impl CompilationManager {
             if self.0.epoch.get_untracked() == last_compiled_epoch {
                 continue;
             }
-            let mut got_manual_request = *self.0.got_manual_request.read_untracked();
+            let mut got_manual_request =
+                flush_for_cursor_jump || *self.0.got_manual_request.read_untracked();
             if !got_manual_request {
                 if let Some(delay) = self
                     .0
@@ -266,11 +325,13 @@ impl CompilationManager {
         if self.0.epoch.get_untracked() != epoch {
             return;
         }
-        self.0.status.set(if result.document.is_some() {
-            CompilationStatus::Ready
+        if result.document.is_some() {
+            self.0.result_epoch.set(Some(epoch));
+            self.0.status.set(CompilationStatus::Ready);
         } else {
-            CompilationStatus::CompilationFailure
-        });
+            self.0.result_epoch.set(None);
+            self.0.status.set(CompilationStatus::CompilationFailure);
+        }
         self.0.result.set(result);
     }
 }

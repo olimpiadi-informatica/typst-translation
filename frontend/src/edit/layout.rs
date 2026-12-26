@@ -2,12 +2,13 @@ use leptos::ev;
 use leptos::prelude::*;
 use leptos::reactive::owner::WeakOwner;
 use leptos::server::codee::string::JsonSerdeCodec;
+use leptos::task::spawn_local_scoped;
 use leptos_use_color_mode::ColorMode;
 use leptos_use_event_listener::use_event_listener;
 use leptos_use_storage::use_local_storage;
 
 use crate::compilation_manager::CompilationManager;
-use crate::compilation_results::CompilationResults;
+use crate::compilation_results::{CompilationResults, PreviewHandle};
 use crate::editor::{Editor, EditorHandle, KeyboardMode};
 
 #[component]
@@ -99,10 +100,32 @@ pub fn SplitEditorLayout(
     });
 
     let editor_handle = EditorHandle::new();
+    let preview_handle = PreviewHandle::new();
 
     let on_jump = Callback::new(move |offset: usize| {
         mobile_pane.set("editor");
         request_animation_frame(move || editor_handle.jump_to(offset));
+    });
+
+    let cm = compilation_manager.clone();
+    let on_sync_to_preview = Callback::new(move |_| {
+        let Some(offset) = editor_handle.cursor_byte_offset() else {
+            return;
+        };
+        let Some(file) = current_file.map(|f| f.get_untracked()) else {
+            return;
+        };
+        let cm = cm.clone();
+        spawn_local_scoped(async move {
+            if let Some(rect) = cm.jump_from_cursor(file.clone(), offset).await
+                && current_file
+                    .and_then(|f| f.try_get_untracked())
+                    .is_some_and(|cur| cur == file)
+                && preview_handle.jump_to(rect)
+            {
+                let _ = mobile_pane.try_set("preview");
+            }
+        });
     });
 
     view! {
@@ -153,6 +176,7 @@ pub fn SplitEditorLayout(
                             kb_mode
                             diagnostics=diagnostics
                             handle=editor_handle
+                            on_sync=Some(on_sync_to_preview)
                             reset_key=reset_key
                             color_mode=color_mode
                             attr:class="h-full"
@@ -178,6 +202,8 @@ pub fn SplitEditorLayout(
                         isc_source=isc_source
                         current_file=current_file
                         on_jump=Some(on_jump)
+                        preview_handle=preview_handle
+                        on_sync_to_preview=Some(on_sync_to_preview)
                         class="flex-1 min-h-0 lg:contents"
                     />
                 </div>

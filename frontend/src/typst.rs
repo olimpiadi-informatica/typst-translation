@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::fmt::Debug;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use common::fonts::embedded_font_files;
@@ -36,6 +36,15 @@ pub struct TypstCompilationMessage {
     pub span: std::ops::Range<usize>,
     pub line: Option<usize>,
     pub column: Option<usize>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+pub struct SyncRect {
+    pub page: u16,
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -210,7 +219,11 @@ pub struct TypstCompiler {
     main: FileId,
     files: Mutex<HashMap<PathBuf, FileSlot>>,
     packages: Mutex<PackagesCache>,
-    last_document: Option<(PagedDocument, EcoVec<TypstCompilationMessage>)>,
+    last_document: Option<(
+        PagedDocument,
+        EcoVec<TypstCompilationMessage>,
+        HashMap<PathBuf, Source>,
+    )>,
     doc_dirty: bool,
 }
 
@@ -340,7 +353,14 @@ impl TypstCompiler {
             typst::comemo::evict(10);
             match output {
                 Ok(doc) => {
-                    self.last_document = Some((doc, messages));
+                    let sources = self
+                        .files
+                        .get_mut()
+                        .unwrap()
+                        .iter()
+                        .filter_map(|(p, slot)| slot.source.clone().map(|s| (p.clone(), s)))
+                        .collect();
+                    self.last_document = Some((doc, messages, sources));
                     self.doc_dirty = false;
                 }
                 Err(err) => {
@@ -354,7 +374,7 @@ impl TypstCompiler {
             }
         }
 
-        let (document, warnings) = self.last_document.as_ref().unwrap();
+        let (document, warnings, _) = self.last_document.as_ref().unwrap();
         let mut messages = warnings.clone();
         let mut svg_pages = vec![];
         if generate_svg {
@@ -381,6 +401,24 @@ impl TypstCompiler {
             document: Some(TypstCompiledDocument { svg_pages, pdf }),
             messages,
         }
+    }
+
+    fn jump_from_click(
+        &self,
+        file: &str,
+        page: u16,
+        px: f32,
+        py: f32,
+    ) -> Option<(usize, SyncRect)> {
+        let (doc, _, sources) = self.last_document.as_ref()?;
+        let source = sources.get(Path::new(file.trim_start_matches("./")))?;
+        crate::synctex::jump_from_click(doc, source, page, px, py)
+    }
+
+    fn jump_from_cursor(&self, file: &str, byte_offset: usize) -> Option<SyncRect> {
+        let (doc, _, sources) = self.last_document.as_ref()?;
+        let source = sources.get(Path::new(file.trim_start_matches("./")))?;
+        crate::synctex::jump_from_cursor(doc, source, byte_offset)
     }
 
     fn with_slot<T>(
@@ -464,11 +502,23 @@ pub enum TypstWorkerRequest {
         generate_svg: bool,
         generate_pdf: bool,
     },
+    JumpFromClick {
+        file: String,
+        page: u16,
+        x: f32,
+        y: f32,
+    },
+    JumpFromCursor {
+        file: String,
+        byte_offset: usize,
+    },
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub enum TypstWorkerResponse {
     Compiled(TypstCompilationResult),
+    JumpToSource(Option<(usize, SyncRect)>),
+    JumpToPreview(Option<SyncRect>),
 }
 
 #[reactor]
@@ -501,6 +551,12 @@ pub async fn TypstWorker(mut scope: ReactorScope<TypstWorkerRequest, TypstWorker
                 compiler.set_files(files);
                 TypstWorkerResponse::Compiled(compiler.compile(generate_svg, generate_pdf))
             }
+            TypstWorkerRequest::JumpFromClick { file, page, x, y } => {
+                TypstWorkerResponse::JumpToSource(compiler.jump_from_click(&file, page, x, y))
+            }
+            TypstWorkerRequest::JumpFromCursor { file, byte_offset } => {
+                TypstWorkerResponse::JumpToPreview(compiler.jump_from_cursor(&file, byte_offset))
+            }
         };
         if scope.send(response).await.is_err() {
             break;
@@ -510,8 +566,6 @@ pub async fn TypstWorker(mut scope: ReactorScope<TypstWorkerRequest, TypstWorker
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
-
     use super::*;
 
     fn files_map(entries: &[(&str, &[u8])]) -> HashMap<PathBuf, Vec<u8>> {
@@ -618,5 +672,37 @@ mod tests {
         ]));
         assert!(compiler.compile(true, false).document.is_some());
         assert_eq!(compiler.library_has_gen_toml, Some(true));
+    }
+
+    #[test]
+    fn synctex_roundtrip_across_pages_and_included_file() {
+        let mut compiler = TypstCompiler::new();
+        let stmt = "= First Heading\n\nAlpha paragraph.\n\n#pagebreak()\n\nSecond page text.\n";
+        compiler.set_files(files_map(&[
+            ("booklet.typ", b"#include \"task/statement.typ\""),
+            ("task/statement.typ", stmt.as_bytes()),
+        ]));
+        let res = compiler.compile(true, false);
+        assert_eq!(res.document.unwrap().svg_pages.len(), 2);
+
+        let p2_offset = stmt.find("Second page").unwrap();
+        let rect = compiler
+            .jump_from_cursor("task/statement.typ", p2_offset + 2)
+            .expect("cursor on page 2 resolves");
+        assert_eq!(rect.page, 1);
+
+        let (clicked_offset, clicked_rect) = compiler
+            .jump_from_click(
+                "task/statement.typ",
+                rect.page,
+                rect.x + rect.w * 0.5,
+                rect.y + rect.h * 0.5,
+            )
+            .expect("click on page 2 resolves back to source");
+        assert_eq!(clicked_rect.page, 1);
+        assert!(
+            (p2_offset..=p2_offset + "Second page text.".len()).contains(&clicked_offset),
+            "expected offset near {p2_offset}, got {clicked_offset}"
+        );
     }
 }

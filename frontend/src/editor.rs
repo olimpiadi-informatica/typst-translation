@@ -49,6 +49,12 @@ extern "C" {
     #[wasm_bindgen(method, js_name = "jumpTo")]
     fn jump_to(this: &CM6Editor, pos: usize);
 
+    #[wasm_bindgen(method, js_name = "setSync")]
+    fn set_sync(this: &CM6Editor, sync: Function);
+
+    #[wasm_bindgen(method, js_name = "getCursorPos")]
+    fn get_cursor_pos(this: &CM6Editor) -> usize;
+
     type CM6MergeView;
 
     #[wasm_bindgen(method)]
@@ -159,6 +165,17 @@ fn byte_to_utf16(text: &str, mut byte_offset: usize) -> usize {
     text[..byte_offset].encode_utf16().count()
 }
 
+fn utf16_to_byte(text: &str, utf16_offset: usize) -> usize {
+    let mut utf16 = 0;
+    for (byte_idx, ch) in text.char_indices() {
+        if utf16 >= utf16_offset {
+            return byte_idx;
+        }
+        utf16 += ch.len_utf16();
+    }
+    text.len()
+}
+
 #[derive(Clone, Copy)]
 pub struct EditorHandle {
     cm6: RwSignal<Option<CM6Editor>, LocalStorage>,
@@ -178,6 +195,17 @@ impl EditorHandle {
                 cm6.jump_to(byte_to_utf16(&text, byte_offset));
             }
         });
+    }
+
+    pub fn cursor_byte_offset(&self) -> Option<usize> {
+        self.cm6
+            .try_with_untracked(|x| {
+                x.as_ref().map(|cm6| {
+                    let text = cm6.get_text();
+                    utf16_to_byte(&text, cm6.get_cursor_pos())
+                })
+            })
+            .flatten()
     }
 }
 
@@ -248,6 +276,7 @@ pub fn Editor(
     #[prop(into)] kb_mode: Signal<KeyboardMode>,
     #[prop(optional)] diagnostics: Option<Signal<Vec<crate::typst::TypstCompilationMessage>>>,
     #[prop(optional)] handle: Option<EditorHandle>,
+    #[prop(default = None)] on_sync: Option<Callback<()>>,
     #[prop(default = None)] reset_key: Option<Signal<String>>,
     color_mode: Signal<ColorMode>,
 ) -> impl IntoView {
@@ -285,6 +314,11 @@ pub fn Editor(
         if let Some(on_save) = on_save {
             editor.set_save(wrap_with_owner(&owner, &mut owned, move || {
                 on_save.run(());
+            }));
+        }
+        if let Some(on_sync) = on_sync {
+            editor.set_sync(wrap_with_owner(&owner, &mut owned, move || {
+                on_sync.run(());
             }));
         }
         if let Some(on_change) = on_change {
@@ -502,5 +536,13 @@ mod tests {
         assert_eq!(byte_to_utf16(s, 7), 4);
         assert_eq!(byte_to_utf16(s, 8), 5);
         assert_eq!(byte_to_utf16(s, 999), 5);
+
+        assert_eq!(utf16_to_byte(s, 0), 0);
+        assert_eq!(utf16_to_byte(s, 1), 1);
+        assert_eq!(utf16_to_byte(s, 2), 3);
+        assert_eq!(utf16_to_byte(s, 3), 7); // inside surrogate pair advances to next char boundary
+        assert_eq!(utf16_to_byte(s, 4), 7);
+        assert_eq!(utf16_to_byte(s, 5), 8);
+        assert_eq!(utf16_to_byte(s, 999), 8);
     }
 }

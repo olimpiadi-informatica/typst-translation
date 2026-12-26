@@ -48,6 +48,18 @@ test.describe('Translation Editor, Typst Preview, Gemini, Reset & Compare', () =
     await page.getByRole('button', { name: 'Preview', exact: true }).click();
     await expect(previewImg).toBeVisible();
 
+    // SyncTeX bidirectional jump: editor cursor -> preview highlight, and preview double-click -> editor focus + highlight.
+    const statementEditor = page.locator('#statement-editor-editor .cm-content');
+    await statementEditor.click();
+    await page.getByRole('button', { name: 'Jump to cursor' }).click();
+    await expect(page.locator('.sync-highlight')).toBeVisible();
+    await expect(page.locator('.sync-highlight')).toHaveCount(0, {
+      timeout: 5_000,
+    });
+    await page.locator('.page-svg-container').first().dblclick();
+    await expect(page.locator('.sync-highlight')).toBeVisible();
+    await expect(statementEditor).toBeFocused();
+
     // Acquire edit lock.
     await page.getByRole('button', { name: 'Edit', exact: true }).click();
     await expect(

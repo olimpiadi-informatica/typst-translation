@@ -12,6 +12,7 @@ mod logging;
 mod login;
 mod session_token;
 mod staff;
+mod synctex;
 mod toast;
 mod typst;
 mod user;

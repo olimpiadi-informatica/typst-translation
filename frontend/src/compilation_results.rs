@@ -7,12 +7,12 @@ use leptos_use_color_mode::ColorMode;
 use leptos_use_storage::use_local_storage;
 use tracing::info;
 use wasm_bindgen::JsCast;
-use web_sys::HtmlAnchorElement;
+use web_sys::{Element, HtmlAnchorElement, MouseEvent};
 
 use crate::compilation_manager::{CompilationManager, CompilationStatus};
 use crate::editor::{Editor, KeyboardMode};
 use crate::show_error;
-use crate::typst::{TypstCompilationMessage, TypstCompilationResult};
+use crate::typst::{SyncRect, TypstCompilationMessage, TypstCompilationResult};
 use crate::util::Icon;
 
 const PREVIEW: &str = "preview";
@@ -144,6 +144,21 @@ fn create_svg_blob_url(svg: &str) -> Option<String> {
     web_sys::Url::create_object_url_with_blob(&blob).ok()
 }
 
+#[derive(Clone, Copy)]
+pub struct PreviewHandle(StoredValue<Option<Callback<SyncRect, bool>>, LocalStorage>);
+
+impl PreviewHandle {
+    pub fn new() -> Self {
+        Self(StoredValue::new_local(None))
+    }
+
+    pub fn jump_to(&self, rect: SyncRect) -> bool {
+        self.0
+            .try_with_value(|cb| cb.as_ref().and_then(|cb| cb.try_run(rect)).unwrap_or(false))
+            .unwrap_or(false)
+    }
+}
+
 #[component]
 pub fn CompilationResults(
     #[prop(into)] results: Signal<TypstCompilationResult>,
@@ -151,6 +166,8 @@ pub fn CompilationResults(
     #[prop(default = None)] isc_source: Option<Signal<Option<String>>>,
     #[prop(default = None)] current_file: Option<Signal<String>>,
     #[prop(default = None)] on_jump: Option<Callback<usize>>,
+    #[prop(optional)] preview_handle: Option<PreviewHandle>,
+    #[prop(default = None)] on_sync_to_preview: Option<Callback<()>>,
     #[prop(optional, into)] class: Option<String>,
 ) -> impl IntoView {
     let (tab, set_tab) = signal(PREVIEW.to_string());
@@ -221,6 +238,71 @@ pub fn CompilationResults(
         }
     };
 
+    let scroll_ref = NodeRef::<leptos::html::Div>::new();
+    let highlight = RwSignal::new(None::<SyncRect>);
+    let highlight_seq = StoredValue::new(0u64);
+
+    let flash_highlight = move |rect: SyncRect| {
+        let Some(seq) = highlight_seq.try_update_value(|s| {
+            *s += 1;
+            *s
+        }) else {
+            return;
+        };
+        let _ = highlight.try_set(Some(rect));
+        set_timeout(
+            move || {
+                if highlight_seq.try_get_value() == Some(seq) {
+                    let _ = highlight.try_set(None);
+                }
+            },
+            Duration::from_millis(1500),
+        );
+    };
+
+    if let Some(handle) = preview_handle {
+        handle
+            .0
+            .set_value(Some(Callback::new(move |rect: SyncRect| -> bool {
+                if last_svg_urls
+                    .try_with_untracked(|u| rect.page as usize >= u.len())
+                    .unwrap_or(true)
+                {
+                    return false;
+                }
+                let _ = set_tab.try_set(PREVIEW.to_string());
+                flash_highlight(rect);
+                let scroll_to_rect = move || -> bool {
+                    let Some(scroll_el) = scroll_ref.try_get_untracked().flatten() else {
+                        return true;
+                    };
+                    let selector = format!("[data-page='{}']", rect.page);
+                    let Ok(Some(page_el)) = scroll_el.query_selector(&selector) else {
+                        return true;
+                    };
+                    let sc_rect = scroll_el.get_bounding_client_rect();
+                    let pg_rect = page_el.get_bounding_client_rect();
+                    if sc_rect.height() <= 0.0 || pg_rect.height() <= 0.0 {
+                        return false;
+                    }
+                    let target_y = (pg_rect.top() - sc_rect.top())
+                        + scroll_el.scroll_top() as f64
+                        + (rect.y as f64 + rect.h as f64 * 0.5) * pg_rect.height()
+                        - sc_rect.height() * 0.5;
+                    scroll_el.set_scroll_top(target_y.max(0.0) as i32);
+                    true
+                };
+                request_animation_frame(move || {
+                    if !scroll_to_rect() {
+                        request_animation_frame(move || {
+                            let _ = scroll_to_rect();
+                        });
+                    }
+                });
+                true
+            })));
+    }
+
     let num_messages = Signal::derive(move || results.read().messages.len());
     let badge_class = Signal::derive(move || {
         let r = results.read();
@@ -256,57 +338,110 @@ pub fn CompilationResults(
     let compilation_manager = expect_context::<CompilationManager>();
     let (generating_pdf, set_generating_pdf) = signal(false);
 
-    let download_pdf = move |_| {
-        if generating_pdf.get_untracked() {
-            return;
-        }
-        set_generating_pdf.set(true);
-        let compilation_manager = compilation_manager.clone();
-        spawn_local_scoped(async move {
-            match compilation_manager.compile_pdf().await {
-                Ok(pdf) => {
-                    if let Err(e) = download("statement.pdf", &pdf) {
-                        show_error!("Failed to download PDF: {e}");
+    let download_pdf = {
+        let cm = compilation_manager.clone();
+        move |_| {
+            if generating_pdf.get_untracked() {
+                return;
+            }
+            set_generating_pdf.set(true);
+            let cm = cm.clone();
+            spawn_local_scoped(async move {
+                match cm.compile_pdf().await {
+                    Ok(pdf) => {
+                        if let Err(e) = download("statement.pdf", &pdf) {
+                            show_error!("Failed to download PDF: {e}");
+                        }
+                    }
+                    Err(e) => {
+                        show_error!("Failed to generate PDF: {e}");
                     }
                 }
-                Err(e) => {
-                    show_error!("Failed to generate PDF: {e}");
-                }
-            }
-            let _ = set_generating_pdf.try_set(false);
-        });
+                let _ = set_generating_pdf.try_set(false);
+            });
+        }
     };
+
+    let handle_page_jump = Callback::new(move |(idx, ev): (usize, MouseEvent)| {
+        let Some(on_jump) = on_jump else {
+            return;
+        };
+        let Some(file) = current_file.map(|f| f.get_untracked()) else {
+            return;
+        };
+        let Some(target) = ev
+            .current_target()
+            .and_then(|t| t.dyn_into::<Element>().ok())
+        else {
+            return;
+        };
+        let rect = target.get_bounding_client_rect();
+        if rect.width() <= 0.0 || rect.height() <= 0.0 {
+            return;
+        }
+        let px = ((ev.client_x() as f64 - rect.left()) / rect.width()) as f32;
+        let py = ((ev.client_y() as f64 - rect.top()) / rect.height()) as f32;
+        let cm = compilation_manager.clone();
+        spawn_local_scoped(async move {
+            if let Some((offset, rect)) = cm.jump_from_click(file.clone(), idx as u16, px, py).await
+                && current_file
+                    .and_then(|f| f.try_get_untracked())
+                    .is_some_and(|cur| cur == file)
+            {
+                flash_highlight(rect);
+                on_jump.try_run(offset);
+            }
+        });
+    });
 
     view! {
         <div class=move || {
             format!("flex flex-col bg-base-200 {}", class.as_ref().cloned().unwrap_or_default())
         }>
             <div class="shrink-0 flex flex-wrap justify-between items-center gap-2 px-3 py-2 bg-base-100 border-b border-base-300">
-                <div class="tabs tabs-box">
-                    <button
-                        class="tab"
-                        class:tab-active=move || tab.get() == PREVIEW
-                        on:click=move |_| set_tab.set(PREVIEW.to_string())
-                    >
-                        "Preview"
-                    </button>
-                    <button
-                        class="tab gap-2"
-                        class:tab-active=move || tab.get() == MESSAGES
-                        on:click=move |_| set_tab.set(MESSAGES.to_string())
-                    >
-                        "Messages"
-                        <span class=move || {
-                            format!("badge badge-sm {}", badge_class.get())
-                        }>{num_messages}</span>
-                    </button>
-                    <Show when=move || show_isc.get()>
+                <div class="flex items-center gap-2">
+                    <div class="tabs tabs-box">
                         <button
                             class="tab"
-                            class:tab-active=move || tab.get() == ISC
-                            on:click=move |_| set_tab.set(ISC.to_string())
+                            class:tab-active=move || tab.get() == PREVIEW
+                            on:click=move |_| set_tab.set(PREVIEW.to_string())
                         >
-                            "ISC"
+                            "Preview"
+                        </button>
+                        <button
+                            class="tab gap-2"
+                            class:tab-active=move || tab.get() == MESSAGES
+                            on:click=move |_| set_tab.set(MESSAGES.to_string())
+                        >
+                            "Messages"
+                            <span class=move || {
+                                format!("badge badge-sm {}", badge_class.get())
+                            }>{num_messages}</span>
+                        </button>
+                        <Show when=move || show_isc.get()>
+                            <button
+                                class="tab"
+                                class:tab-active=move || tab.get() == ISC
+                                on:click=move |_| set_tab.set(ISC.to_string())
+                            >
+                                "ISC"
+                            </button>
+                        </Show>
+                    </div>
+                    <Show when=move || on_sync_to_preview.is_some() && page_count.get() != 0>
+                        <button
+                            type="button"
+                            class="btn btn-outline btn-sm gap-1.5"
+                            title="Scroll preview to editor cursor (Alt+J) · Double-click preview to jump to source"
+                            disabled=move || results.read().document.is_none()
+                            on:click=move |_| {
+                                if let Some(cb) = on_sync_to_preview {
+                                    cb.run(());
+                                }
+                            }
+                        >
+                            <Icon icon=icondata::FiCrosshair />
+                            "Jump to cursor"
                         </button>
                     </Show>
                 </div>
@@ -385,7 +520,11 @@ pub fn CompilationResults(
                 </div>
             </div>
             <div class="flex-1 min-h-0 flex flex-col overflow-hidden bg-base-200">
-                <div class="flex-1 min-h-0 overflow-auto p-4" class:hidden=move || tab.get() == ISC>
+                <div
+                    node_ref=scroll_ref
+                    class="flex-1 min-h-0 overflow-auto p-4"
+                    class:hidden=move || tab.get() == ISC
+                >
                     <div
                         class="transition-opacity"
                         class:hidden=move || tab.get() != PREVIEW
@@ -393,10 +532,20 @@ pub fn CompilationResults(
                     >
                         <For each=move || 0..page_count.get() key=|x| *x let(idx)>
                             <div
-                                class="page-svg-container bg-white shadow-sm mb-4 mx-auto"
+                                class="page-svg-container relative bg-white shadow-sm mb-4 mx-auto"
+                                data-page=idx
+                                title=on_jump
+                                    .is_some()
+                                    .then_some("Double-click or Ctrl+click to jump to source")
                                 style=move || {
                                     let z = zoom.get();
                                     format!("width: {z}%; max-width: {}px;", (896 * z) / 100)
+                                }
+                                on:dblclick=move |ev| handle_page_jump.run((idx, ev))
+                                on:click=move |ev| {
+                                    if ev.ctrl_key() || ev.meta_key() {
+                                        handle_page_jump.run((idx, ev));
+                                    }
                                 }
                             >
                                 <img
@@ -407,6 +556,25 @@ pub fn CompilationResults(
                                     class="w-full h-auto block select-none"
                                     draggable="false"
                                 />
+                                {move || {
+                                    highlight
+                                        .get()
+                                        .filter(|r| r.page as usize == idx)
+                                        .map(|r| {
+                                            view! {
+                                                <div
+                                                    class="sync-highlight pointer-events-none absolute bg-warning/35 ring-2 ring-warning rounded-sm"
+                                                    style=format!(
+                                                        "left: {}%; top: {}%; width: {}%; height: {}%;",
+                                                        r.x * 100.0,
+                                                        r.y * 100.0,
+                                                        (r.w * 100.0).max(0.5),
+                                                        (r.h * 100.0).max(1.0),
+                                                    )
+                                                />
+                                            }
+                                        })
+                                }}
                             </div>
                         </For>
                     </div>
