@@ -6,6 +6,7 @@ test.describe('Staff Printing page', () => {
   test('print queue updates with finalization, Printed checkbox persists, and PDF compilation downloads valid PDF', async ({
     page,
     api,
+    allowConsoleError,
   }) => {
     const seed = await seedBasicContest(api);
 
@@ -125,5 +126,33 @@ test.describe('Staff Printing page', () => {
     await page.reload();
     await expect(printQueueCard.locator('.badge-accent')).toHaveText('1');
     await expect(itaRow.locator('input[type="checkbox"]')).not.toBeChecked();
+
+    // Failing print_status update disables the checkbox while in flight, then reverts cleanly.
+    allowConsoleError(/status of 500|Failed to update print status/);
+    let releaseFailure!: () => void;
+    const failureGate = new Promise<void>((resolve) => {
+      releaseFailure = resolve;
+    });
+    await page.route('**/api/admin/contest/contestant/print_status', async (route) => {
+      await failureGate;
+      await route.fulfill({
+        status: 500,
+        contentType: 'application/json',
+        body: JSON.stringify({ InternalServerError: 'simulated failure' }),
+      });
+    });
+
+    try {
+      const checkbox = itaRow.locator('input[type="checkbox"]');
+      await checkbox.click();
+      await expect(checkbox).toBeDisabled();
+      releaseFailure();
+      await expect(page.getByText(/Failed to update print status/)).toBeVisible();
+      await expect(checkbox).toBeEnabled();
+      await expect(checkbox).not.toBeChecked();
+    } finally {
+      releaseFailure();
+      await page.unroute('**/api/admin/contest/contestant/print_status');
+    }
   });
 });
