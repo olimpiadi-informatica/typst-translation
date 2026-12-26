@@ -12,8 +12,9 @@ pub async fn get_user_contest_statuses_and_tasks(
     pool: &SqlitePool,
     user_id: i64,
 ) -> Result<Vec<ContestWithTasksAndStatus>, Error> {
+    let mut tx = pool.begin().await?;
     let contests = query_as!(Contest, "SELECT id, name FROM contests ORDER BY id DESC")
-        .fetch_all(pool)
+        .fetch_all(&mut *tx)
         .await?;
 
     let mut result = Vec::new();
@@ -25,7 +26,7 @@ pub async fn get_user_contest_statuses_and_tasks(
             user_id,
             contest.id
         )
-        .fetch_one(pool)
+        .fetch_one(&mut *tx)
         .await?;
 
         let tasks_db = query_as!(
@@ -33,13 +34,13 @@ pub async fn get_user_contest_statuses_and_tasks(
             "SELECT id, contest_id, name FROM tasks WHERE contest_id = ?",
             contest.id
         )
-        .fetch_all(pool)
+        .fetch_all(&mut *tx)
         .await?;
 
         let mut tasks: Vec<Task> = Vec::new();
         for task_db in tasks_db {
             let translations =
-                translation_db::get_translations_by_task_id(pool, task_db.id).await?;
+                translation_db::get_translations_by_task_id(&mut *tx, task_db.id).await?;
             tasks.push(Task {
                 id: task_db.id,
                 contest_id: task_db.contest_id,
@@ -55,12 +56,15 @@ pub async fn get_user_contest_statuses_and_tasks(
         });
     }
 
+    tx.commit().await?;
+
     Ok(result)
 }
 
 pub async fn get_all_contests_with_all(pool: &sqlx::Pool<Sqlite>) -> Result<All, Error> {
+    let mut tx = pool.begin().await?;
     let contests = query_as!(Contest, "SELECT id, name FROM contests ORDER BY id DESC")
-        .fetch_all(pool)
+        .fetch_all(&mut *tx)
         .await?;
 
     let mut result = Vec::new();
@@ -71,7 +75,7 @@ pub async fn get_all_contests_with_all(pool: &sqlx::Pool<Sqlite>) -> Result<All,
             "SELECT id, user_id, contest_id, finalized_translations, finalized_at FROM user_contest_status WHERE contest_id = ?",
             contest.id
         )
-        .fetch_all(pool)
+        .fetch_all(&mut *tx)
         .await?;
 
         let tasks_db = query_as!(
@@ -79,13 +83,13 @@ pub async fn get_all_contests_with_all(pool: &sqlx::Pool<Sqlite>) -> Result<All,
             "SELECT id, contest_id, name FROM tasks WHERE contest_id = ?",
             contest.id
         )
-        .fetch_all(pool)
+        .fetch_all(&mut *tx)
         .await?;
 
         let mut tasks: Vec<Task> = Vec::new();
         for task_db in tasks_db {
             let translations =
-                translation_db::get_translations_by_task_id(pool, task_db.id).await?;
+                translation_db::get_translations_by_task_id(&mut *tx, task_db.id).await?;
             tasks.push(Task {
                 id: task_db.id,
                 contest_id: task_db.contest_id,
@@ -98,7 +102,7 @@ pub async fn get_all_contests_with_all(pool: &sqlx::Pool<Sqlite>) -> Result<All,
             "SELECT contestant_id FROM contestant_print_status WHERE contest_id = ?",
             contest.id
         )
-        .fetch_all(pool)
+        .fetch_all(&mut *tx)
         .await?
         .into_iter()
         .map(|r| r.contestant_id)
@@ -120,7 +124,7 @@ pub async fn get_all_contests_with_all(pool: &sqlx::Pool<Sqlite>) -> Result<All,
         ORDER BY code ASC
         "#,
     )
-    .fetch_all(pool)
+    .fetch_all(&mut *tx)
     .await?;
 
     let languages = sqlx::query_as!(
@@ -131,7 +135,7 @@ pub async fn get_all_contests_with_all(pool: &sqlx::Pool<Sqlite>) -> Result<All,
         ORDER BY id ASC
         "#,
     )
-    .fetch_all(pool)
+    .fetch_all(&mut *tx)
     .await?;
 
     let users = sqlx::query_as!(
@@ -142,8 +146,10 @@ pub async fn get_all_contests_with_all(pool: &sqlx::Pool<Sqlite>) -> Result<All,
         ORDER BY username ASC
         "#,
     )
-    .fetch_all(pool)
+    .fetch_all(&mut *tx)
     .await?;
+
+    tx.commit().await?;
 
     Ok(All {
         contests: result,

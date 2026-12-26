@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "\n            SELECT tk.name AS \"task_name!\"\n            FROM user_contest_status ucs\n            JOIN tasks tk ON tk.contest_id = ucs.contest_id\n            LEFT JOIN translations t ON t.task_id = tk.id AND t.language_id = ?\n            WHERE ucs.user_id = ?\n              AND ucs.finalized_translations = TRUE\n              AND t.content_hash IS NULL\n            LIMIT 1\n            ",
+  "describe": {
+    "columns": [
+      {
+        "name": "task_name!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tasks",
+            "name": "name"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "c89df8ae89a069cc4e0eb67c8fb41b40caef82125b49468460fdcfffea96d18b"
+}

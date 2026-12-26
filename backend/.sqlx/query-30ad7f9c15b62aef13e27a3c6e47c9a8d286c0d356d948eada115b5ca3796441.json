@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE translations SET content_hash = ?, last_updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "30ad7f9c15b62aef13e27a3c6e47c9a8d286c0d356d948eada115b5ca3796441"
+}

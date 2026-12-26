@@ -63,19 +63,45 @@ where
 pub async fn toggle_language_public_status(
     pool: &Pool<Sqlite>,
     language_id: i64,
+    user_id: i64,
     new_status: bool,
 ) -> Result<(), Error> {
     use crate::db_ops::contestant_db;
 
-    let mut tx = pool.begin().await?;
+    let mut tx = crate::begin_immediate(pool).await?;
 
     let language = get_by_id(&mut *tx, language_id).await?;
+    if language.user_id != user_id {
+        return Err(Error::Forbidden);
+    }
 
-    if !new_status {
-        // If we are trying to make the language private, check if any contestants are assigned to it.
+    if new_status {
+        let missing = sqlx::query!(
+            r###"
+            SELECT tk.name AS "task_name!"
+            FROM user_contest_status ucs
+            JOIN tasks tk ON tk.contest_id = ucs.contest_id
+            LEFT JOIN translations t ON t.task_id = tk.id AND t.language_id = ?
+            WHERE ucs.user_id = ?
+              AND ucs.finalized_translations = TRUE
+              AND t.content_hash IS NULL
+            LIMIT 1
+            "###,
+            language_id,
+            user_id
+        )
+        .fetch_optional(&mut *tx)
+        .await?;
+
+        if let Some(row) = missing {
+            return Err(Error::InvalidInput(format!(
+                "Cannot make language public: missing translation for task {} in a finalized contest.",
+                row.task_name
+            )));
+        }
+    } else {
         let assigned_contestants =
             contestant_db::get_contestants_by_language_id(&mut *tx, language_id).await?;
-        //if !assigned_contestants.is_empty() {
         if assigned_contestants
             .into_iter()
             .any(|c| c.user_id != language.user_id)

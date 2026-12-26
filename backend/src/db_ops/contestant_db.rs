@@ -92,7 +92,7 @@ pub async fn update_contestant<'e, E>(
 where
     E: Executor<'e, Database = Sqlite>,
 {
-    sqlx::query!(
+    let res = sqlx::query!(
         r###"
         UPDATE contestants
         SET
@@ -109,6 +109,9 @@ where
     )
     .execute(executor)
     .await?;
+    if res.rows_affected() == 0 {
+        return Err(Error::NotFound);
+    }
     Ok(())
 }
 
@@ -118,13 +121,13 @@ pub async fn assign_language_to_contestant(
     language_id: Option<i64>,
     user_id: i64,
 ) -> Result<(), Error> {
-    let mut tx = pool.begin().await?;
+    let mut tx = crate::begin_immediate(pool).await?;
 
     let finalized_status = sqlx::query!(
         r###"
         SELECT id
         FROM user_contest_status
-        WHERE user_id = ? AND finalized_translations = FALSE
+        WHERE user_id = ? AND finalized_translations = TRUE
         LIMIT 1
         "###,
         user_id
@@ -132,7 +135,7 @@ pub async fn assign_language_to_contestant(
     .fetch_optional(&mut *tx)
     .await?;
 
-    if finalized_status.is_none() {
+    if finalized_status.is_some() {
         return Err(Error::InvalidInput(
             "Cannot assign language to contestant after a contest has been finalized.".to_string(),
         ));

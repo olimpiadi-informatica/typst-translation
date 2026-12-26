@@ -28,6 +28,9 @@ pub async fn update_translation(
     user: AuthUser,
     Json(req): Json<UpdateTranslationRequest>,
 ) -> Result<Json<()>, Error> {
+    let content = common::normalize_utf8_newlines(req.content);
+    let content_hash = save_file(&content).await?;
+
     let mut tx = app_state.begin_immediate().await?;
     translation_db::ensure_can_edit_translation(&mut tx, user.id, req.task_id, req.language_id)
         .await?;
@@ -38,20 +41,16 @@ pub async fn update_translation(
         req.task_id,
         req.language_id
     )
-    .fetch_one(&mut *tx)
-    .await?;
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(Error::NotFound)?;
 
     if translation.session_token != Some(req.session_token) {
-        return Err(Error::InvalidInput(
-            "Tried to update a translation without holding the lock".to_string(),
-        ));
+        return Err(Error::EditLockLost);
     }
 
-    let content = common::normalize_utf8_newlines(req.content);
-    let content_hash = save_file(&content).await?;
-
     sqlx::query!(
-        "UPDATE translations SET content_hash = ? WHERE id = ?",
+        "UPDATE translations SET content_hash = ?, last_updated_at = CURRENT_TIMESTAMP WHERE id = ?",
         content_hash,
         translation.id
     )

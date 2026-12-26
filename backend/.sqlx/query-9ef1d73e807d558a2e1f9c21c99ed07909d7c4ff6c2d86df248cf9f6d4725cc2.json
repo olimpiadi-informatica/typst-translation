@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT finalized_translations FROM user_contest_status WHERE contest_id = ? AND user_id = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "finalized_translations",
+        "ordinal": 0,
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "user_contest_status",
+            "name": "finalized_translations"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "9ef1d73e807d558a2e1f9c21c99ed07909d7c4ff6c2d86df248cf9f6d4725cc2"
+}

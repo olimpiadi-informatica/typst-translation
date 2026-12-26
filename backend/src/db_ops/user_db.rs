@@ -115,13 +115,16 @@ pub async fn set_automatic_translation_budget<'e, E>(
 where
     E: Executor<'e, Database = Sqlite>,
 {
-    sqlx::query!(
+    let res = sqlx::query!(
         "UPDATE users SET automatic_translation_budget = ? WHERE id = ?",
         new_budget,
         user_id
     )
     .execute(executor)
     .await?;
+    if res.rows_affected() == 0 {
+        return Err(Error::NotFound);
+    }
     Ok(())
 }
 

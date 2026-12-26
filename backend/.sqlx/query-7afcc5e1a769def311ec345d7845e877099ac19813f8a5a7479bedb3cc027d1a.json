@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "\n        SELECT t.name AS task_name, l.code AS \"lang_code!\"\n        FROM tasks t\n        JOIN languages l ON l.user_id = ?\n        LEFT JOIN translations tr ON tr.task_id = t.id AND tr.language_id = l.id\n        WHERE t.contest_id = ?\n          AND (\n              l.public = TRUE\n              OR EXISTS (\n                  SELECT 1\n                  FROM contestants c\n                  WHERE c.user_id = ?\n                    AND c.language_decided = TRUE\n                    AND c.language_id = l.id\n              )\n          )\n          AND tr.content_hash IS NULL\n        ORDER BY t.id, l.id\n        ",
+  "describe": {
+    "columns": [
+      {
+        "name": "task_name",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tasks",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "name": "lang_code!",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "languages",
+            "name": "code"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "7afcc5e1a769def311ec345d7845e877099ac19813f8a5a7479bedb3cc027d1a"
+}

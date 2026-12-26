@@ -104,6 +104,28 @@ test.describe('HomePage, contestant languages, public sharing & finalization', (
       await expect(
         contestCard().getByRole('link', { name: 'View' }),
       ).toHaveCount(2);
+
+      // Post-finalization backend invariants: contestant language changes and re-finalization are rejected.
+      const assignAfterFinal = await aliceApiCtx.post(
+        '/api/user/assign_language_to_contestant',
+        {
+          data: {
+            contestant_id: seed.alice.contestantId,
+            language_id: null,
+          },
+        },
+      );
+      expect(assignAfterFinal.status()).toBe(400);
+
+      const refinalize = await aliceApiCtx.post(
+        '/api/user/finalize_translation',
+        {
+          headers: { 'content-type': 'application/json' },
+          data: JSON.stringify(seed.contestId),
+        },
+      );
+      expect(refinalize.status()).toBe(400);
+      expect(await refinalize.text()).toContain('already finalized');
     } finally {
       await bobCtx.close();
     }

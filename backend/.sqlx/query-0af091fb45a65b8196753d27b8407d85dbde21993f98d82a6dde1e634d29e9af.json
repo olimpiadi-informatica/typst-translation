@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "\n        SELECT\n            id,\n            task_id,\n            content_manifest as \"content_manifest: Json<HashMap<String, String>>\",\n            created_at\n        FROM statement_versions\n        WHERE task_id = ?\n        ORDER BY created_at DESC\n        LIMIT 1\n        ",
+  "query": "\n        SELECT\n            id,\n            task_id,\n            content_manifest as \"content_manifest: Json<HashMap<String, String>>\",\n            created_at\n        FROM statement_versions\n        WHERE task_id = ?\n        ORDER BY id DESC\n        LIMIT 1\n        ",
   "describe": {
     "columns": [
       {
@@ -58,5 +58,5 @@
       false
     ]
   },
-  "hash": "88ffb2f10ad1d64d2415be11c76577096b2e19fc7198a669119e84f54e50bb51"
+  "hash": "0af091fb45a65b8196753d27b8407d85dbde21993f98d82a6dde1e634d29e9af"
 }

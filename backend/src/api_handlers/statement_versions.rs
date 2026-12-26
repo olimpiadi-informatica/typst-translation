@@ -4,7 +4,7 @@ use common::error::Error;
 use common::statement_version::StatementVersion;
 
 use crate::AppState;
-use crate::auth::{AuthAny, AuthUser};
+use crate::auth::AuthAny;
 use crate::db_ops::statement_version_db;
 
 pub async fn get_latest_statement_version(
@@ -20,7 +20,7 @@ pub async fn get_latest_statement_version(
 
 pub async fn get_statement_version(
     Path(id): Path<i64>,
-    _user: AuthUser,
+    _user: AuthAny,
     State(app_state): State<AppState>,
 ) -> Result<Json<StatementVersion>, Error> {
     Ok(Json(
@@ -30,7 +30,7 @@ pub async fn get_statement_version(
 
 pub async fn get_all_statement_versions(
     Path(task_id): Path<i64>,
-    _user: AuthUser,
+    _user: AuthAny,
     State(app_state): State<AppState>,
 ) -> Result<Json<Vec<StatementVersion>>, Error> {
     Ok(Json(

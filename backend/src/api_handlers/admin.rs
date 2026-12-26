@@ -23,18 +23,20 @@ pub async fn get_users_overview(
     _admin: AuthAdmin,
 ) -> Result<Json<AdminUserOverviewResponse>, Error> {
     let pool = app_state.db();
-    let users = user_db::get_all(pool).await?;
+    let mut tx = pool.begin().await?;
+    let users = user_db::get_all(&mut *tx).await?;
     let contests = sqlx::query_as!(Contest, "SELECT id, name FROM contests ORDER BY id DESC")
-        .fetch_all(pool)
+        .fetch_all(&mut *tx)
         .await?;
-    let all_languages = language_db::get_all(pool).await?;
-    let all_contestants = contestant_db::get_all(pool).await?;
+    let all_languages = language_db::get_all(&mut *tx).await?;
+    let all_contestants = contestant_db::get_all(&mut *tx).await?;
     let all_contest_statuses = sqlx::query_as!(
         common::user_contest_status::UserContestStatus,
         "SELECT id, user_id, contest_id, finalized_translations, finalized_at FROM user_contest_status"
     )
-    .fetch_all(pool)
+    .fetch_all(&mut *tx)
     .await?;
+    tx.commit().await?;
 
     let mut overview = Vec::new();
     for user in users {
@@ -91,8 +93,9 @@ pub async fn toggle_user_contest_finalization(
     _admin: AuthAdmin,
     Json(payload): Json<ToggleUserContestFinalizationRequest>,
 ) -> Result<Json<()>, Error> {
+    let mut tx = app_state.begin_immediate().await?;
     let result = if payload.finalized {
-        sqlx::query!(
+        let res = sqlx::query!(
             r#"
             UPDATE user_contest_status
             SET finalized_translations = TRUE, finalized_at = CURRENT_TIMESTAMP
@@ -101,8 +104,17 @@ pub async fn toggle_user_contest_finalization(
             payload.user_id,
             payload.contest_id
         )
-        .execute(app_state.db())
-        .await?
+        .execute(&mut *tx)
+        .await?;
+        if res.rows_affected() > 0 {
+            crate::db_ops::translation_db::clear_session_tokens_for_user_contest(
+                &mut tx,
+                payload.user_id,
+                payload.contest_id,
+            )
+            .await?;
+        }
+        res
     } else {
         sqlx::query!(
             r#"
@@ -113,13 +125,15 @@ pub async fn toggle_user_contest_finalization(
             payload.user_id,
             payload.contest_id
         )
-        .execute(app_state.db())
+        .execute(&mut *tx)
         .await?
     };
 
     if result.rows_affected() == 0 {
         return Err(Error::NotFound);
     }
+
+    tx.commit().await?;
 
     Ok(Json(()))
 }
@@ -129,7 +143,7 @@ pub async fn add_user_language(
     _admin: AuthAdmin,
     Json(payload): Json<AddUserLanguageRequest>,
 ) -> Result<Json<()>, Error> {
-    let mut tx = app_state.db().begin().await?;
+    let mut tx = app_state.begin_immediate().await?;
 
     let mut language = Language {
         id: 0,
@@ -186,7 +200,7 @@ pub async fn update_passwords_jsonl(
     _admin: AuthAdmin,
     Json(payload): Json<UpdatePasswordsJsonlRequest>,
 ) -> Result<Json<()>, Error> {
-    let mut tx = app_state.db().begin().await?;
+    let mut tx = app_state.begin_immediate().await?;
 
     for line in payload.jsonl_content.lines() {
         if line.trim().is_empty() {
@@ -233,7 +247,7 @@ pub async fn import_users(
     _admin: AuthAdmin,
     Json(payload): Json<ImportUsersRequest>,
 ) -> Result<Json<()>, Error> {
-    let mut tx = app_state.db().begin().await?;
+    let mut tx = app_state.begin_immediate().await?;
 
     for line in payload.jsonl_content.lines() {
         if line.trim().is_empty() {
@@ -302,6 +316,11 @@ pub async fn export_translations(
 ) -> Result<impl IntoResponse, Error> {
     let pool = app_state.db();
 
+    sqlx::query!("SELECT id FROM contests WHERE id = ?", contest_id)
+        .fetch_optional(pool)
+        .await?
+        .ok_or(Error::NotFound)?;
+
     let translations = sqlx::query!(
         r#"
         SELECT languages.code, content_hash AS "content_hash!", tasks.name
@@ -315,18 +334,23 @@ pub async fn export_translations(
     .fetch_all(pool)
     .await?;
 
-    let mut buf = Vec::new();
-    {
+    let buf = tokio::task::spawn_blocking(move || -> Result<Vec<u8>, Error> {
+        let mut buf = Vec::new();
         let mut zip = zip::ZipWriter::new(std::io::Cursor::new(&mut buf));
         for translation in translations {
             let in_path = path_of_file(&translation.content_hash)?;
             let content = std::fs::read(in_path)?;
             let out_path = format!("{}/{}.typ", translation.name, translation.code);
-            zip.start_file::<_, ()>(out_path, zip::write::FileOptions::default())?;
+            zip.start_file::<_, ()>(out_path, zip::write::FileOptions::default())
+                .map_err(|e| Error::InternalServerError(format!("ZIP error: {e}")))?;
             std::io::Write::write_all(&mut zip, &content)?;
         }
-        zip.finish()?;
-    }
+        zip.finish()
+            .map_err(|e| Error::InternalServerError(format!("ZIP error: {e}")))?;
+        Ok(buf)
+    })
+    .await
+    .map_err(|e| Error::InternalServerError(e.to_string()))??;
 
     Ok((
         [
@@ -340,28 +364,53 @@ pub async fn export_translations(
     ))
 }
 
+fn is_valid_manifest_path(path: &str) -> bool {
+    !path.is_empty()
+        && !path.starts_with('/')
+        && !path.ends_with('/')
+        && !path.contains('\0')
+        && !path.contains('\\')
+        && !path
+            .split('/')
+            .any(|seg| seg.is_empty() || seg == "." || seg == "..")
+}
+
 pub async fn update_task_files(
     State(app_state): State<AppState>,
     _admin: AuthAdmin,
     Json(payload): Json<UpdateTaskFilesRequest>,
 ) -> Result<Json<()>, Error> {
-    let pool = app_state.db();
-
-    let mut latest_version =
-        statement_version_db::get_latest_statement_version_by_task_id(pool, payload.task_id)
-            .await?;
-
+    for (file_path, _) in &payload.files {
+        if !is_valid_manifest_path(file_path) {
+            return Err(Error::InvalidInput(format!(
+                "Invalid file path: {file_path}"
+            )));
+        }
+    }
+    let mut saved_files = Vec::with_capacity(payload.files.len());
     for (file_path, mut content) in payload.files {
         if file_path.to_ascii_lowercase().ends_with(".typ") {
             content = common::normalize_utf8_newlines(content);
         }
         let content_hash = save_file(&content).await?;
+        saved_files.push((file_path, content_hash));
+    }
+
+    let mut tx = app_state.begin_immediate().await?;
+
+    let mut latest_version =
+        statement_version_db::get_latest_statement_version_by_task_id(&mut *tx, payload.task_id)
+            .await?;
+
+    for (file_path, content_hash) in saved_files {
         latest_version
             .content_manifest
             .insert(file_path, content_hash);
     }
 
-    statement_version_db::insert(pool, payload.task_id, &latest_version.content_manifest).await?;
+    statement_version_db::insert(&mut *tx, payload.task_id, &latest_version.content_manifest)
+        .await?;
+    tx.commit().await?;
 
     Ok(Json(()))
 }
@@ -371,8 +420,7 @@ pub async fn create_contest(
     _admin: AuthAdmin,
     Json(payload): Json<CreateContestRequest>,
 ) -> Result<Json<()>, Error> {
-    let pool = app_state.db();
-    let mut tx = pool.begin().await?;
+    let mut tx = app_state.begin_immediate().await?;
 
     let contest_id = sqlx::query!(
         "INSERT INTO contests (name) VALUES (?) RETURNING id",
@@ -406,7 +454,7 @@ pub async fn update_contestant_print_status(
     let pool = app_state.db();
     if payload.printed {
         sqlx::query!(
-            "INSERT OR IGNORE INTO contestant_print_status (contestant_id, contest_id) VALUES (?, ?)",
+            "INSERT INTO contestant_print_status (contestant_id, contest_id) VALUES (?, ?) ON CONFLICT DO NOTHING",
             payload.contestant_id,
             payload.contest_id
         )
@@ -438,4 +486,23 @@ pub async fn update_contestant(
     )
     .await?;
     Ok(Json(()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validates_manifest_paths() {
+        assert!(is_valid_manifest_path("task/statement/statement.typ"));
+        assert!(is_valid_manifest_path("task/img.png"));
+        assert!(!is_valid_manifest_path(""));
+        assert!(!is_valid_manifest_path("/abs/path.typ"));
+        assert!(!is_valid_manifest_path("task/dir/"));
+        assert!(!is_valid_manifest_path("task/../escape.typ"));
+        assert!(!is_valid_manifest_path("task/./dot.typ"));
+        assert!(!is_valid_manifest_path("task//double.typ"));
+        assert!(!is_valid_manifest_path("task\\backslash.typ"));
+        assert!(!is_valid_manifest_path("task/nul\0.typ"));
+    }
 }

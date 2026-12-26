@@ -22,7 +22,7 @@ where
             created_at
         FROM statement_versions
         WHERE task_id = ?
-        ORDER BY created_at DESC
+        ORDER BY id DESC
         LIMIT 1
         "#,
         task_id
@@ -49,7 +49,7 @@ where
             created_at
         FROM statement_versions
         WHERE task_id = ?
-        ORDER BY created_at DESC
+        ORDER BY id DESC
         "#,
         task_id
     )

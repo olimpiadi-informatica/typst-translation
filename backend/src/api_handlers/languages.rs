@@ -52,13 +52,8 @@ pub async fn toggle_language_public_status(
 ) -> Result<(), Error> {
     let pool = app_state.db();
 
-    // First, check if the user owns the language
-    let language = language_db::get_by_id(pool, payload.language_id).await?;
-    if language.user_id != user.id {
-        return Err(Error::Forbidden);
-    }
-
-    language_db::toggle_language_public_status(pool, payload.language_id, payload.public).await?;
+    language_db::toggle_language_public_status(pool, payload.language_id, user.id, payload.public)
+        .await?;
 
     Ok(())
 }

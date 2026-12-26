@@ -16,6 +16,8 @@ pub enum Error {
     NotFound,
     #[error("Invalid input: {0}")]
     InvalidInput(String),
+    #[error("Edit lock held by another tab")]
+    EditLockLost,
     #[error("Translation budget exhausted")]
     TranslationBudgetExhausted,
     #[error("Internal server error: {0}")]
@@ -33,6 +35,7 @@ impl axum::response::IntoResponse for Error {
             Error::Forbidden => StatusCode::FORBIDDEN,
             Error::NotFound => StatusCode::NOT_FOUND,
             Error::InvalidInput(_) => StatusCode::BAD_REQUEST,
+            Error::EditLockLost => StatusCode::CONFLICT,
             Error::TranslationBudgetExhausted => StatusCode::TOO_MANY_REQUESTS,
             _ => StatusCode::INTERNAL_SERVER_ERROR,
         };
@@ -45,7 +48,21 @@ impl axum::response::IntoResponse for Error {
 impl From<sqlx::Error> for Error {
     fn from(err: sqlx::Error) -> Self {
         tracing::warn!(error = ?err, "SQLx error");
-        Error::InternalServerError(format!("{err}"))
+        match &err {
+            sqlx::Error::RowNotFound => Error::NotFound,
+            sqlx::Error::Database(db_err)
+                if matches!(
+                    db_err.kind(),
+                    sqlx::error::ErrorKind::UniqueViolation
+                        | sqlx::error::ErrorKind::ForeignKeyViolation
+                        | sqlx::error::ErrorKind::NotNullViolation
+                        | sqlx::error::ErrorKind::CheckViolation
+                ) =>
+            {
+                Error::InvalidInput(db_err.message().to_string())
+            }
+            _ => Error::InternalServerError(format!("{err}")),
+        }
     }
 }
 

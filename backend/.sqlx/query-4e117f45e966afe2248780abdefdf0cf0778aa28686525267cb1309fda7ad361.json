@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "\n        UPDATE translations\n        SET session_token = NULL\n        WHERE task_id IN (SELECT id FROM tasks WHERE contest_id = ?)\n          AND language_id IN (SELECT id FROM languages WHERE user_id = ?)\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "4e117f45e966afe2248780abdefdf0cf0778aa28686525267cb1309fda7ad361"
+}
