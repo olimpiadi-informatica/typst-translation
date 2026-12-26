@@ -50,17 +50,17 @@ test.describe('Staff Printing page', () => {
         () =>
           (window as unknown as { __openedUrls: string[] }).__openedUrls.length,
       );
-      const outcomePromise = Promise.race([
-        page
-          .waitForEvent('popup', { timeout: 30_000 })
-          .then((popup) => ({ kind: 'popup' as const, popup })),
-        page
-          .waitForEvent('download', { timeout: 30_000 })
-          .then((download) => ({ kind: 'download' as const, download })),
-      ]);
+      const popupWait = page
+        .waitForEvent('popup', { timeout: 30_000 })
+        .then((popup) => ({ kind: 'popup' as const, popup }));
+      const downloadWait = page
+        .waitForEvent('download', { timeout: 30_000 })
+        .then((download) => ({ kind: 'download' as const, download }));
+      popupWait.catch(() => {});
+      downloadWait.catch(() => {});
 
       await clickAction();
-      const outcome = await outcomePromise;
+      const outcome = await Promise.race([popupWait, downloadWait]);
 
       if (outcome.kind === 'popup') {
         await expect

@@ -130,7 +130,7 @@ test.describe('Admin Tasks & AdminEditTaskPage', () => {
 
     await cmContent.click();
     await page.keyboard.press('Control+End');
-    await page.keyboard.type('\n#unclosed(');
+    await page.keyboard.insertText('\n#unclosed(');
     await expect(page.locator('.badge-error', { hasText: 'Error' })).toBeVisible({
       timeout: 15_000,
     });

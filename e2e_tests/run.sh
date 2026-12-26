@@ -39,7 +39,7 @@ if [[ "$SKIP_BUILD" -eq 0 ]]; then
   echo "==> Building frontend into frontend/dist-e2e ($BUILD_PROFILE)..."
   pushd "$ROOT_DIR/frontend" >/dev/null
   if [[ "$BUILD_PROFILE" == "release" ]]; then
-    RUSTFLAGS="--cfg=erase_components" trunk build --release -d dist-e2e
+    trunk build --release -d dist-e2e
   else
     RUSTFLAGS="--cfg=erase_components" trunk build -d dist-e2e
   fi
@@ -66,4 +66,4 @@ fi
 
 echo "==> Running Playwright E2E tests..."
 cd "$E2E_DIR"
-exec npx playwright test "${PW_ARGS[@]}"
+exec npx playwright test ${PW_ARGS[@]+"${PW_ARGS[@]}"}

@@ -10,6 +10,9 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 env:
   CARGO_TERM_COLOR: always
 
@@ -17,6 +20,7 @@ jobs:
   rust-checks:
     name: Rust fmt, clippy, sqlx & unit tests
     runs-on: ubuntu-24.04
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
 
@@ -97,6 +101,7 @@ jobs:
   e2e:
     name: E2E (Chromium, Firefox, WebKit)
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
 
@@ -133,7 +138,13 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/trunk
-          key: ${{ runner.os }}-trunk-tools-${{ hashFiles('frontend/Trunk.toml') }}
+          key: ${{ runner.os }}-trunk-tools-${{ hashFiles('frontend/Trunk.toml', 'frontend/Cargo.lock') }}
+
+      - name: Typecheck CodeMirror bundle
+        working-directory: frontend/codemirror
+        run: |
+          npm ci
+          ./node_modules/.bin/tsc --noEmit
 
       - name: Install E2E dependencies & typecheck
         working-directory: e2e_tests

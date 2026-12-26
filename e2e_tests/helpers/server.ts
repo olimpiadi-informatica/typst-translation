@@ -158,6 +158,7 @@ export class BackendServer {
   private logs: string[] = [];
   private exited = false;
   private exitCode: number | null = null;
+  private spawnError: Error | null = null;
 
   private constructor(
     baseUrl: string,
@@ -166,6 +167,7 @@ export class BackendServer {
     proc: ChildProcess,
     proxy: https.Server,
     logs: string[],
+    initialSpawnError: Error | null,
   ) {
     this.baseUrl = baseUrl;
     this.backendUrl = backendUrl;
@@ -173,6 +175,16 @@ export class BackendServer {
     this.proc = proc;
     this.proxy = proxy;
     this.logs = logs;
+    this.spawnError = initialSpawnError;
+    this.exited =
+      initialSpawnError !== null ||
+      proc.exitCode !== null ||
+      proc.signalCode !== null;
+    this.exitCode = proc.exitCode;
+    this.proc.on('error', (err) => {
+      this.spawnError = err;
+      this.exited = true;
+    });
     this.proc.on('exit', (code) => {
       this.exited = true;
       this.exitCode = code;
@@ -184,6 +196,24 @@ export class BackendServer {
   }
 
   static async start(): Promise<BackendServer> {
+    const maxAttempts = 3;
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return await BackendServer.startOnce();
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (
+          attempt < maxAttempts &&
+          (msg.includes('AddrInUse') || msg.includes('Address already in use'))
+        ) {
+          continue;
+        }
+        throw err;
+      }
+    }
+  }
+
+  private static async startOnce(): Promise<BackendServer> {
     const backendBin = resolveBackendBin();
     const frontendDist = resolveFrontendDist();
     const port = await allocateFreePort();
@@ -215,11 +245,32 @@ export class BackendServer {
       stdio: ['ignore', 'pipe', 'pipe'],
     });
 
+    let initialSpawnError: Error | null = null;
+    proc.once('error', (err) => {
+      initialSpawnError = err;
+      logs.push(`spawn error: ${err.message}\n`);
+    });
     proc.stdout?.on('data', (chunk: Buffer) => logs.push(chunk.toString()));
     proc.stderr?.on('data', (chunk: Buffer) => logs.push(chunk.toString()));
 
     const backendUrl = `http://127.0.0.1:${port}`;
-    const { server: proxy, port: httpsPort } = await startHttpsProxy(port);
+    let proxy: https.Server;
+    let httpsPort: number;
+    try {
+      ({ server: proxy, port: httpsPort } = await startHttpsProxy(port));
+    } catch (err) {
+      try {
+        proc.kill('SIGKILL');
+      } catch {
+        // Already exited.
+      }
+      try {
+        fs.rmSync(workDir, { recursive: true, force: true });
+      } catch {
+        // Ignore cleanup errors.
+      }
+      throw err;
+    }
     const baseUrl = `https://127.0.0.1:${httpsPort}`;
     const server = new BackendServer(
       baseUrl,
@@ -228,6 +279,7 @@ export class BackendServer {
       proc,
       proxy,
       logs,
+      initialSpawnError,
     );
 
     try {
@@ -244,8 +296,11 @@ export class BackendServer {
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
       if (this.exited) {
+        const detail = this.spawnError
+          ? `spawn error: ${this.spawnError.message}`
+          : `exit code ${this.exitCode}`;
         throw new Error(
-          `Backend exited early with code ${this.exitCode}.\nLogs:\n${this.getLogs()}`,
+          `Backend failed to start (${detail}).\nLogs:\n${this.getLogs()}`,
         );
       }
       try {
@@ -271,7 +326,12 @@ export class BackendServer {
       this.proxy.closeAllConnections?.();
     });
 
-    if (!this.exited && this.proc.pid) {
+    if (
+      !this.exited &&
+      this.proc.exitCode === null &&
+      this.proc.signalCode === null &&
+      this.proc.pid
+    ) {
       await new Promise<void>((resolve) => {
         const killTimer = setTimeout(() => {
           try {
