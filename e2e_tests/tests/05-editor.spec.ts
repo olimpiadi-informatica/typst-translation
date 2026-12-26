@@ -28,6 +28,10 @@ test.describe('Translation Editor, Typst Preview, Gemini, Reset & Compare', () =
       )
       .toBe(true);
     await expect(page.getByText('1 page', { exact: true })).toBeVisible();
+    // Typst syntax highlighter emits styled spans inside CodeMirror lines.
+    await expect(
+      page.locator('.cm-content .cm-line span[class]').first(),
+    ).toBeVisible();
 
     // Zoom controls update and reset zoom percentage.
     await expect(page.getByRole('button', { name: '100%' })).toBeVisible();
