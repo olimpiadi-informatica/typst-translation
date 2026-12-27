@@ -38,39 +38,10 @@ pub struct AppState {
     gemini_in_flight: Arc<DashSet<i64>>,
 }
 
-fn is_sqlite_busy(err: &sqlx::Error) -> bool {
-    let sqlx::Error::Database(db_err) = err else {
-        return false;
-    };
-    db_err
-        .code()
-        .and_then(|c| c.parse::<i32>().ok())
-        .is_some_and(|code| matches!(code & 0xff, 5 | 6))
-}
-
 pub async fn begin_immediate(
     db: &SqlitePool,
 ) -> std::result::Result<sqlx::Transaction<'static, sqlx::Sqlite>, common::error::Error> {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
-    let mut delay_ms = 5u64;
-    loop {
-        match db.begin_with("BEGIN IMMEDIATE").await {
-            Ok(tx) => return Ok(tx),
-            Err(err) if is_sqlite_busy(&err) => {
-                let now = tokio::time::Instant::now();
-                if now >= deadline {
-                    tracing::warn!(error = ?err, "Timed out waiting for SQLite write lock");
-                    return Err(common::error::Error::InternalServerError(
-                        "Timed out waiting for database write lock".to_string(),
-                    ));
-                }
-                let sleep_dur = Duration::from_millis(delay_ms).min(deadline - now);
-                tokio::time::sleep(sleep_dur).await;
-                delay_ms = (delay_ms * 2).min(100);
-            }
-            Err(err) => return Err(err.into()),
-        }
-    }
+    Ok(db.begin_with("BEGIN IMMEDIATE").await?)
 }
 
 impl AppState {
@@ -378,7 +349,7 @@ pub async fn init() -> Result<SqlitePool> {
 
     let connect_options = SqliteConnectOptions::from_str(&database_url)?
         .journal_mode(SqliteJournalMode::Wal)
-        .busy_timeout(Duration::from_secs(5));
+        .busy_timeout(Duration::from_secs(15));
     let db = SqlitePoolOptions::new()
         .connect_with(connect_options)
         .await?;
