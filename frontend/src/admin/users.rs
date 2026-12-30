@@ -175,6 +175,16 @@ pub fn AdminUsersPage() -> impl IntoView {
 
     let bulk_import_input_ref: NodeRef<html::Input> = NodeRef::new();
     let bulk_import_loading = RwSignal::new(false);
+    let has_bulk_import_file = RwSignal::new(false);
+
+    let on_bulk_import_file_change = move |ev: ev::Event| {
+        let has_file = ev
+            .target()
+            .and_then(|t| t.dyn_into::<HtmlInputElement>().ok())
+            .and_then(|input| input.files())
+            .is_some_and(|files| files.length() > 0);
+        has_bulk_import_file.set(has_file);
+    };
 
     let do_bulk_import = move || {
         if bulk_import_loading.get_untracked() {
@@ -214,6 +224,7 @@ pub fn AdminUsersPage() -> impl IntoView {
                     if let Some(input) = bulk_import_input_ref.try_get_untracked().flatten() {
                         input.set_value("");
                     }
+                    let _ = has_bulk_import_file.try_set(false);
                 }
                 Err(e) => {
                     show_error!("Bulk import failed: {e}");
@@ -303,11 +314,14 @@ pub fn AdminUsersPage() -> impl IntoView {
                                     accept=".jsonl"
                                     disabled=bulk_import_loading
                                     node_ref=bulk_import_input_ref
+                                    on:change=on_bulk_import_file_change
                                 />
                                 <button
                                     class="btn btn-primary join-item shrink-0"
                                     on:click=move |_| do_bulk_import()
-                                    disabled=bulk_import_loading
+                                    disabled=move || {
+                                        !has_bulk_import_file.get() || bulk_import_loading.get()
+                                    }
                                 >
                                     {move || {
                                         if bulk_import_loading.get() {
