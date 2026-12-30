@@ -420,15 +420,19 @@ pub async fn create_contest(
     _admin: AuthAdmin,
     Json(payload): Json<CreateContestRequest>,
 ) -> Result<Json<()>, Error> {
+    let name = payload.name.trim();
+    if name.is_empty() {
+        return Err(Error::InvalidInput(
+            "Contest name cannot be empty.".to_string(),
+        ));
+    }
+
     let mut tx = app_state.begin_immediate().await?;
 
-    let contest_id = sqlx::query!(
-        "INSERT INTO contests (name) VALUES (?) RETURNING id",
-        payload.name
-    )
-    .fetch_one(&mut *tx)
-    .await?
-    .id;
+    let contest_id = sqlx::query!("INSERT INTO contests (name) VALUES (?) RETURNING id", name)
+        .fetch_one(&mut *tx)
+        .await?
+        .id;
 
     let users = user_db::get_all(&mut *tx).await?;
     for user in users {
