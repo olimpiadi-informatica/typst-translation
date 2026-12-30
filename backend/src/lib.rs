@@ -40,7 +40,7 @@ pub struct AppState {
 
 pub async fn begin_immediate(
     db: &SqlitePool,
-) -> std::result::Result<sqlx::Transaction<'static, sqlx::Sqlite>, common::error::Error> {
+) -> Result<sqlx::Transaction<'static, sqlx::Sqlite>, common::error::Error> {
     Ok(db.begin_with("BEGIN IMMEDIATE").await?)
 }
 
